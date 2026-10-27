@@ -286,7 +286,7 @@ def apply_detector_calibration(experiments: pathlib.Path, detcal: pathlib.Path) 
 
 def run_import(
     working_directory: pathlib.Path,
-    inputs: list[tuple[str, str]],
+    images: list[str],
     file_input: FileInput,
 ) -> pathlib.Path:
     """
@@ -300,15 +300,14 @@ def run_import(
         _executable("dials.import"),
         "output.experiments=imported.expt",
     ]
-    for path_type, path in inputs:
-        command.append(f"{path_type}={path}" if path_type != "image" else path)
+    command.extend(images)
     if file_input.import_phil:
         command.insert(1, os.fspath(file_input.import_phil))
     if file_input.mask:
         command.append(f"mask={os.fspath(file_input.mask)}")
 
     xia2_logger.notice(banner("Importing"))  # type: ignore
-    image = inputs[0][1]
+    image = images[0]
     try:
         _run_program(command, working_directory, "dials.import")
     except ValueError as e:
@@ -328,14 +327,14 @@ def run_import(
             f" {_format_class_name(image)}; check that the file holds TOF bins,"
             " and that the expected format class is reading it."
         )
-    if len(expts) != len(inputs):
+    if len(expts) != len(images):
         raise ValueError(
-            f"{len(inputs)} input(s) were given but dials.import made"
+            f"{len(images)} input(s) were given but dials.import made"
             f" {len(expts)} experiment(s). Every exposure of a run has to import"
             " as exactly one experiment for the batches to line up with the"
             " inputs."
         )
-    _check_uniform(expts, inputs)
+    _check_uniform(expts, images)
     xia2_logger.info(
         f"Imported {len(expts)} exposure(s) with {_format_class_name(image)},"
         f" {len(expts[0].detector)} panels, {expts[0].scan.get_num_images()} TOF bins"
@@ -349,7 +348,7 @@ def run_import(
     return experiments
 
 
-def _check_uniform(experiments, inputs: list[tuple[str, str]]) -> None:
+def _check_uniform(experiments, images: list[str]) -> None:
     """
     Require every exposure to share a detector shape and a TOF binning.
 
@@ -358,7 +357,7 @@ def _check_uniform(experiments, inputs: list[tuple[str, str]]) -> None:
     frame axis rather than rejected.
     """
     shapes: dict[tuple[int, int], list[str]] = {}
-    for expt, (_, path) in zip(experiments, inputs):
+    for expt, path in zip(experiments, images):
         key = (len(expt.detector), expt.scan.get_num_images())
         shapes.setdefault(key, []).append(path)
     if len(shapes) > 1:
@@ -1535,26 +1534,24 @@ def run_data_integration(
     multi-experiment set. Indexing is the step that has to know they are
     separate measurements rather than one sweep.
     """
-    inputs = [("image", image) for image in setup.file_input.images]
-    inputs += [("template", t) for t in setup.file_input.templates]
-    inputs += [("directory", d) for d in setup.file_input.directories]
+    images = setup.file_input.images
 
     run_directory = root_working_directory / PROCESSING
     run_directory.mkdir(parents=True, exist_ok=True)
-    xia2_logger.notice(banner(f"Processing {len(inputs)} exposure(s)"))  # type: ignore
-    for i, (_, path) in enumerate(inputs, start=1):
+    xia2_logger.notice(banner(f"Processing {len(images)} exposure(s)"))  # type: ignore
+    for i, path in enumerate(images, start=1):
         xia2_logger.info(f"Exposure {i}: {path}")
 
     results = [
         ExposureResult(name=f"exposure_{i}", image=path)
-        for i, (_, path) in enumerate(inputs, start=1)
+        for i, path in enumerate(images, start=1)
     ]
 
-    run_import(run_directory, inputs, setup.file_input)
+    run_import(run_directory, images, setup.file_input)
 
     if "find_spots" not in setup.options.steps:
         return results
-    counts = find_spots(run_directory, setup.spotfinding_params, len(inputs))
+    counts = find_spots(run_directory, setup.spotfinding_params, len(images))
     for result, count in zip(results, counts):
         result.n_strong = count
 

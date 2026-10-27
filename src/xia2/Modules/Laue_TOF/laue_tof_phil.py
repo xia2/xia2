@@ -6,17 +6,20 @@ image = None
   .multiple = True
   .help = "Path to an image file. Give one per exposure of the run; they are"
           "stationary measurements of one crystal at different settings, and"
-          "are processed together."
+          "are processed together. Wildcards (quoted, image='*.nxs') are"
+          "expanded, and a bare filename on the command line is an image too."
   .expert_level = 0
 template = None
   .type = str
   .multiple = True
-  .help = "The image sequence template"
+  .help = "A filename with # for each digit of a run number; every matching"
+          "file is one exposure"
   .expert_level = 0
 directory = None
   .type = str
   .multiple = True
-  .help = "A directory with images"
+  .help = "A directory with images: every file in it that dxtbx recognises is"
+          "one exposure"
   .expert_level = 0
 vanadium_run = None
   .type = path

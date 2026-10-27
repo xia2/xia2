@@ -11,8 +11,11 @@ The input has to be data dials.import can read, which for a time-of-flight
 experiment means it has already been binned; raw event data must be reduced
 before it is given to this pipeline, which stops with an error otherwise.
     xia2.laue_tof image=run_binned.h5 unit_cell=x space_group=y
-Give one image= per crystal orientation, e.g.:
+Give one file per crystal orientation, by name, wildcard or directory:
     xia2.laue_tof image=setting1.h5 image=setting2.h5 unit_cell=x space_group=y
+    xia2.laue_tof data/*.nxs unit_cell=x space_group=y
+    xia2.laue_tof image="data/*.nxs" unit_cell=x space_group=y
+    xia2.laue_tof directory=data unit_cell=x space_group=y
 An incident (vanadium) run and an empty-instrument run are optional but
 recommended; they are passed on to dials.tof_integrate:
     xia2.laue_tof image=run.h5 vanadium_run=vanadium.nxs empty_run=empty.nxs
@@ -24,6 +27,7 @@ time-of-flight processing in DIALS.
 from __future__ import annotations
 
 import logging
+import os
 import pathlib
 import sys
 import traceback
@@ -57,7 +61,14 @@ def run(args=sys.argv[1:]):
         check_format=False,
         epilog=__doc__,
     )
-    params, _ = parser.parse_args(args=args, show_diff_phil=False)
+    params, _, unhandled = parser.parse_args(
+        args=args, show_diff_phil=False, return_unhandled=True
+    )
+    # A bare filename is an image=, so that a shell glob can name the run
+    not_files = [arg for arg in unhandled if not os.path.isfile(arg)]
+    if not_files:
+        parser.error(f"Unrecognised argument(s): {' '.join(not_files)}")
+    params.image.extend(unhandled)
 
     xia2.Handlers.Streams.setup_logging(
         logfile="xia2.laue_tof.log", debugfile="xia2.laue_tof.debug.log"

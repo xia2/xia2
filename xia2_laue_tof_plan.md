@@ -91,6 +91,8 @@ by a locally built LAWLESS 0.0.1 (the Laue branch of aimless).
   for TOF-flattened data and are out of scope.
 - `refine_bravais_settings` stays a toggleable, informational step.
 - Local lawless build — the path is phil-configurable.
+- Input: `expand_images` turns `image=` wildcards, `template=` #s, `directory=`
+  and bare filenames into one file per exposure, in numeric order, before import.
 - Layout: every program runs in `processing/`; at exit, even after a failure,
   `result_files` copies the logs to `results/` as `01_…`, `02_…` in run order,
   beside the data files and the report. xia2's `LogFiles/`/`DataFiles/` are unused.

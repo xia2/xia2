@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import errno
 import functools
+import glob
 import importlib
 import logging
 import os
 import pathlib
+import re
 from dataclasses import dataclass, field
 
 import iotbx.phil
@@ -87,6 +89,48 @@ def readable_images(filename: pathlib.Path) -> int:
         return 0
 
 
+def _natural_key(path: str) -> list:
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", path)]
+
+
+def _matching(pattern: str, option: str) -> list[str]:
+    matches = sorted(glob.glob(pattern), key=_natural_key)
+    if not matches:
+        raise ValueError(f"No file matches {option}={pattern}")
+    return matches
+
+
+def expand_images(
+    images: list[str], templates: list[str], directories: list[str]
+) -> list[str]:
+    """
+    Every input as one file per exposure, absolute and in order.
+
+    Wildcards in image= and the #s of a template are expanded here, and a
+    directory gives every file in it that dxtbx recognises, so that each
+    exposure reaches dials.import, and the batches, as an input of its own.
+    """
+    files: list[str] = []
+    for image in images:
+        files += _matching(image, "image") if glob.has_magic(image) else [image]
+    for template in templates:
+        files += _matching(re.sub("#", "[0-9]", template), "template")
+    for directory in directories:
+        path = pathlib.Path(directory)
+        if not path.is_dir():
+            raise ValueError(f"directory={directory} is not a directory")
+        found = [
+            os.fspath(f)
+            for f in sorted(path.iterdir(), key=lambda f: _natural_key(f.name))
+            if f.is_file() and _format_class(f) is not None
+        ]
+        if not found:
+            raise ValueError(f"No file in {directory} is one dxtbx can read")
+        files += found
+    resolved = (os.fspath(pathlib.Path(f).resolve()) for f in files)
+    return list(dict.fromkeys(resolved))
+
+
 def check_inputs_readable(file_input: FileInput) -> None:
     """
     Stop before any work if dials.import can not read an input file.
@@ -112,35 +156,22 @@ def check_inputs_readable(file_input: FileInput) -> None:
 @dataclass
 class FileInput:
     images: list[str] = field(default_factory=list)
-    templates: list[str] = field(default_factory=list)
-    directories: list[str] = field(default_factory=list)
     vanadium_run: pathlib.Path | None = None
     empty_run: pathlib.Path | None = None
     mask: pathlib.Path | None = None
     detector_calibration: pathlib.Path | None = None
     import_phil: pathlib.Path | None = None
 
-    def resolve_paths(self) -> None:
-        for filetype in (self.images, self.templates):
-            for i, obj in enumerate(filetype):
-                filetype[i] = str(pathlib.Path(obj).resolve())
-
     @classmethod
     def from_phil(cls, params: iotbx.phil.scope_extract) -> FileInput:
         file_input = cls()
-        if params.image:
-            file_input.images = list(params.image)
-        elif params.template:
-            file_input.templates = list(params.template)
-        elif params.directory:
-            file_input.directories = [
-                str(pathlib.Path(i).resolve()) for i in params.directory
-            ]
-        else:
+        file_input.images = expand_images(
+            list(params.image), list(params.template), list(params.directory)
+        )
+        if not file_input.images:
             raise ValueError(
                 "No input data identified (use image=, template= or directory=)"
             )
-        file_input.resolve_paths()
         file_input.vanadium_run = _resolved_file(params.vanadium_run)
         file_input.empty_run = _resolved_file(params.empty_run)
         file_input.mask = _resolved_file(params.mask)
