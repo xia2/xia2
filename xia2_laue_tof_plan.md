@@ -313,9 +313,12 @@ can be recorded beyond.
 
 ## Lorentz: exactly once
 
-`corrections.lorentz=True` is hard-coded and the phil option is gone. The lawless
-branch in use has no `LORENTZ` keyword and aborts if given one, so integration is
-the only place the factor can be taken.
+Either `integration.lorentz` (default Auto: on unless the other is) or
+`scaling.lorentz` (lawless `LORENTZ`, 0.1.0+); both True is an error, and the
+`lorentz_applied` stamp catches a second application at scaling. Both take
+`sin²θ` only: `dials.tof_integrate` always gets
+`corrections.lorentz_wavelength_power=0` (DIALS branch `tof-integration-combined`;
+older DIALS rejects the parameter), and `LORENTZ` has no power.
 
 Measured on MANDI CuZnSOD. `L = sin²θ/λ⁴`, and the halves differ:
 

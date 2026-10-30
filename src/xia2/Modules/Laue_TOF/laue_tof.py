@@ -310,6 +310,7 @@ class IntegrationParams:
     wavelength_range: tuple[float, float] | None = None
     bbox_tof_padding: int = 2
     bbox_xy_padding: int = 1
+    lorentz: bool = True
     incident_run: pathlib.Path | None = None
     empty_run: pathlib.Path | None = None
     absorption: dict[str, float] | None = None
@@ -363,6 +364,15 @@ class IntegrationParams:
         if integration.wavelength_range:
             wavelength_range = tuple(integration.wavelength_range)
 
+        lorentz = integration.lorentz
+        if lorentz is Auto:
+            lorentz = not params.scaling.lorentz
+        elif lorentz and params.scaling.lorentz:
+            raise ValueError(
+                "integration.lorentz=True and scaling.lorentz=True would apply"
+                " the Lorentz correction twice. Choose one."
+            )
+
         return cls(
             integration.method,
             fallback_method,
@@ -377,6 +387,7 @@ class IntegrationParams:
             wavelength_range,
             integration.bbox_tof_padding,
             integration.bbox_xy_padding,
+            lorentz,
             file_input.vanadium_run,
             file_input.empty_run,
             absorption,
@@ -435,6 +446,7 @@ class LawlessParams:
     resolution: tuple[float, float] | None = None
     lambda_only: bool = False
     keywords: list[str] = field(default_factory=list)
+    lorentz: bool = False
 
     @classmethod
     def from_phil(cls, params: iotbx.phil.scope_extract) -> LawlessParams:
@@ -454,6 +466,7 @@ class LawlessParams:
             tuple(lawless.resolution) if lawless.resolution else None,
             lawless.lambda_only,
             [line for line in lawless.keywords if line],
+            params.scaling.lorentz,
         )
 
 
@@ -521,8 +534,8 @@ def _log_setup(setup: LaueTOFSetup) -> None:
             " incident spectrum."
         )
     xia2_logger.info(
-        "The TOF Lorentz correction is applied during integration, per pixel,"
-        " which is the only place this pipeline can take it"
+        "The Lorentz correction, sin^2(theta), is applied "
+        + ("during integration, per pixel" if integration.lorentz else "by lawless")
     )
     if integration.mask == "both":
         xia2_logger.info(

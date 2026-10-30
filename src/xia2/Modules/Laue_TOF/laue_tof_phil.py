@@ -316,6 +316,13 @@ integration {
   bbox_xy_padding = 1
     .type = int
     .expert_level = 2
+  lorentz = Auto
+    .type = bool
+    .help = "Apply the Lorentz correction, sin^2(theta), per pixel during"
+            "integration. Auto applies it unless scaling.lorentz=True; the two"
+            "are mutually exclusive. The wavelength part of the factor is left"
+            "to the normalisation curve."
+    .expert_level = 1
   absorption {
     enabled = False
       .type = bool
@@ -376,6 +383,12 @@ output {
 
 scaling_phil_str = """
 scaling {
+  lorentz = False
+    .type = bool
+    .help = "Have lawless apply the Lorentz correction, sin^2(theta), on input"
+            "(LORENTZ), instead of integration. Mutually exclusive with"
+            "integration.lorentz=True."
+    .expert_level = 1
   lawless {
     executable = None
       .type = path

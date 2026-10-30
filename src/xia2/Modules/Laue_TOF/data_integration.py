@@ -881,9 +881,10 @@ def _tof_integrate_command(
         f"ellipse_mask.scale={params.ellipse_mask_scale}",
         f"bbox_tof_padding={params.bbox_tof_padding}",
         f"bbox_xy_padding={params.bbox_xy_padding}",
-        # Always: nothing after integration can apply the Lorentz factor,
-        # and lawless has no LORENTZ keyword
-        "corrections.lorentz=True",
+        f"corrections.lorentz={params.lorentz}",
+        # lambda^4 is degenerate with lawless's w(lambda), and applied per TOF
+        # slice it distorts the profile; sin^2(theta) alone is what is needed
+        "corrections.lorentz_wavelength_power=0",
         f"mp.nproc={params.nproc}",
         f"output.experiments=integrated_{tag}.expt",
         f"output.reflections=integrated_{tag}.refl",
@@ -1202,7 +1203,7 @@ def integrate(
         chosen.with_suffix(".expt"),
         working_directory / "integrated.expt",
     )
-    _record_lorentz(integrated, True)
+    _record_lorentz(integrated, params.lorentz)
     result_files.record_data(working_directory / "integrated.expt")
     result_files.record_data(integrated)
     return integrated
@@ -1382,8 +1383,7 @@ def _lorentz_applied(reflections_file: pathlib.Path) -> bool:
     """
     Whether the data already carries the Lorentz correction.
 
-    Always yes for data this pipeline produced; the check is for data it did
-    not. No column means no correction, which is dials.tof_integrate's default.
+    No column means no correction, which is dials.tof_integrate's default.
     """
     table = flex.reflection_table.from_file(reflections_file)
     if "lorentz_applied" not in table:
@@ -1412,15 +1412,11 @@ def _report_lorentz(table: flex.reflection_table) -> None:
             " the same way."
         )
     if applied.pop():
-        xia2_logger.info(
-            "The Lorentz correction was applied during integration, which is"
-            " the only place this pipeline can take it."
-        )
+        xia2_logger.info("The Lorentz correction was applied during integration")
     else:
-        xia2_logger.warning(
-            "The Lorentz correction was not applied during integration, and no"
-            " step after this one can apply it. These data were not integrated"
-            " by this pipeline, which always applies it; reintegrate them."
+        xia2_logger.info(
+            "The Lorentz correction was not applied during integration, so it"
+            " is left to lawless (scaling.lorentz)"
         )
 
 
@@ -1434,9 +1430,8 @@ def export_shelx(
     intensity = _intensity_choice(working_directory / reflections, params)
     if not _lorentz_applied(working_directory / reflections):
         xia2_logger.warning(
-            "The exported intensities do not carry the Lorentz correction, and"
-            " nothing else applies it - lawless has no LORENTZ keyword. These"
-            " data were not integrated by this pipeline; reintegrate them."
+            "The SHELX intensities do not carry the Lorentz correction; only"
+            " lawless's output does, with scaling.lorentz=True"
         )
     command = [
         _executable("dials.export"),

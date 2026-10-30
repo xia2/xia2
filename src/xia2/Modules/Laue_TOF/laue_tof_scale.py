@@ -194,13 +194,20 @@ def lawless_keywords(
             keywords.append(f"LAUE NORMGPRBINS {params.gpr_bins}")
     if params.normalisation != "none":
         keywords.append(f"LAUE NORMLAMREF {lam_ref:.3f}")
-    if not lorentz_applied:
+    if params.lorentz and lorentz_applied:
+        raise ValueError(
+            "These data were integrated with the Lorentz correction, so"
+            " scaling.lorentz=True would apply it twice"
+        )
+    if params.lorentz:
+        # sin^2(theta) alone: lambda^p is degenerate with w(lambda)
+        keywords.append("LORENTZ")
+    elif not lorentz_applied:
         xia2_logger.warning(
-            "These data do not carry the Lorentz correction and lawless cannot"
-            " apply it. The wavelength part of the factor will be absorbed by"
-            " the normalisation curve, but sin^2(theta) will not, so the merged"
-            " intensities will be mis-scaled between resolution shells."
-            " Reintegrate with integration.lorentz=True."
+            "These data do not carry the Lorentz correction and nothing will"
+            " apply it. The wavelength part is absorbed by the normalisation"
+            " curve, but sin^2(theta) is not, so the merged intensities will be"
+            " mis-scaled between resolution shells. Set scaling.lorentz=True."
         )
     if params.lambda_only:
         keywords.append("LAUE LAMBDAONLY")
