@@ -491,11 +491,11 @@ dispatchers, and every step resolves its program with `shutil.which`.
 
 | what | where |
 |---|---|
-| DIALS (in use) | `~/dials/dials-dev` — branch `tof-profile-1d-mantid`, `12f9cdc1d`. Has #3281, adds `profile_1d_mantid` and TOF MTZ export |
+| DIALS (in use) | `~/dials/dials-dev` — branch `tof-integration-combined`, `69333d657`. Has #3281, `profile_1d_profilelib` (was `profile_1d_mantid`), TOF MTZ export and `corrections.lorentz_wavelength_power` |
 | DIALS 3.30 (**do not use**) | `~/dials/dials-v3-30-0` — clean at `main`, but its built extensions come from newer source, so `profile_1d_ibix` fails a Boost.Python signature check and integration silently falls back to summation. The build the NMX study used |
 | essnmx / essreduce | `~/ess/packages/` (editable; scipp from PyPI, numpy pinned to the DIALS build's) |
 | xia2 (this fork) | editable, so `xia2.*` runs this tree and not the DIALS tree's `modules/xia2` |
-| lawless 0.0.1 | `~/aimless/build/aimless` |
+| lawless 0.1.3 | `~/aimless/build/lawless` (`aimless` is a symlink to it) |
 | NMX indexing study | `~/ppase_allconfigs/` (+ `cco/`) |
 
 Two venv pieces are hand-made and **will not survive recreating it**:
