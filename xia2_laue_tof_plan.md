@@ -21,6 +21,7 @@ tests and docs, not structure.
 
 | commit | date | what |
 |---|---|---|
+| `d92ccddf` | 11-02 | `cosym` step and `reference_dataset`: one indexing convention across exposures |
 | `efd855e9` | 10-09 | `d_min`/`d_max` redefined as a cut on integrated reflections |
 | `48e54cc5` | 10-08 | whole run processed together; `joint_indexing=False`; refine at `hierarchical`/level 1 |
 | `816b6d56` | 10-08 | `max_cell` always fixed; `max_cell_fallback` = 150 Å |
@@ -30,27 +31,24 @@ tests and docs, not structure.
 
 ### Next, in order
 
-1. **Make the indexing consistent across exposures with `dials.cosym`.** See
-   [Indexing consistency](#indexing-consistency). Exposures are indexed one by one,
-   so a lattice with an indexing ambiguity merges two conventions silently.
-2. **Rank indexing solutions on more than RMSD.** `data_integration.py` keeps the
+1. **Rank indexing solutions on more than RMSD.** `data_integration.py` keeps the
    best accepted attempt by median RMSD; the study calls for the geometric mean of
    indexed count, fraction and RMSD. The 50-bin rubredoxin case is why: `fft1d`
    finds 1.57 px on ~1300 of 9102 spots and `min_indexed_fraction` (0.25) rejects
    it, the denominator being mostly junk. Probably means judging the fraction over
    a resolution range the data support.
-3. **Extend the ladder past `indexing.method`** to the threshold algorithm and
+2. **Extend the ladder past `indexing.method`** to the threshold algorithm and
    `min_spot_size`. A `min_spot_size` rung needs `dials.find_spots` re-run, which
    the ladder does not currently do.
-4. **Warn when a cell is up against `max_cell`.** Fixing the default moved the
+3. **Warn when a cell is up against `max_cell`.** Fixing the default moved the
    failure rather than removing it: a cell longer than the fallback still
    truncates silently.
-5. **Tests, then docs.** 3 tests, all gated on a MANDI file that may be absent; no
+4. **Tests, then docs.** 3 tests, all gated on a MANDI file that may be absent; no
    SXD case, no `doc/sphinx` page. The multi-exposure
    `imageset_id` bookkeeping is tested only by hand.
-6. **Re-add TOF binning** as a step that does not classify input on the pipeline's
+5. **Re-add TOF binning** as a step that does not classify input on the pipeline's
    behalf.
-7. **Metric symmetry from `dials.refine_bravais_settings`** when no `space_group`
+6. **Metric symmetry from `dials.refine_bravais_settings`** when no `space_group`
    is given. lawless takes the symmetry from the MTZ, which is whatever the
    experiments carry; nothing checks it any more.
 
@@ -247,20 +245,24 @@ on polychromatic data (18 s, 96 % of the variance on the first component) and it
 goes through `dials.export` and lawless unchanged. `dials.symmetry` is not a substitute:
 it scores one dataset, and with no 00l measured it picked `C 2 2 2` over `C 2 2 21`.
 
-The step:
+The `cosym` step (`make_indexing_consistent`, between `combine` and export):
 
-- Runs on the combined experiments, between `combine` and export. Only with more than
-  one exposure and a lattice that has an ambiguity for the given space group (cosym
-  says when there is none).
-- Needs `space_group`, as everywhere else; without one, cosym's own symmetry search is
-  a separate question (Next 7).
-- Reports which exposures were reindexed and by what.
-- **Without `reference=`, cosym keeps the convention of the first dataset.** That is
-  consistent but arbitrary: on Rubisco it happened to match the X-ray data, and the
-  other choice gives neutron R-free 0.419 instead of 0.364. For joint X/N refinement the
-  global convention must match the X-ray data. Expose `reference` (an MTZ or a model)
-  and pass it through once DIALS defect 3 is fixed; until then, say in the log that the
-  convention is exposure 1's.
+- Skipped with one exposure, or when the lattice's Laue group is no larger than the
+  space group's (`lattice_symmetry.group`, max delta 5° as cosym uses).
+- Runs `dials.cosym space_group=<the integrated data's>` and hands
+  `symmetrized.{expt,refl}` to export. cosym keeps every column, the identifiers and
+  `imageset_id`, so batches are unchanged.
+- Reports each exposure's change of indices in the data's own setting, from
+  `A_after⁻¹·A_before`; cosym's log gives it in the reduced cell (`x,-y,-z` for `k,h,-l`).
+- **`reference_dataset=`** (MTZ, PDB or mmCIF) is passed as cosym's `reference` only if
+  its space group (same Hall symbol, so same setting) and cell (5 %, 5°) match the
+  integrated data. Otherwise a warning, and cosym runs without it.
+- **Without a reference the convention is arbitrary but consistent**: that of the
+  exposures cosym left alone. On Rubisco it matched the X-ray data; the other choice
+  gives neutron R-free 0.419 instead of 0.364, so for joint X/N refinement check it.
+- **A matching reference still fails today** (DIALS defect 3). The step warns with
+  cosym's error and reruns without the reference, so it starts working when DIALS is
+  fixed.
 
 ## Indexing defaults (from the NMX study)
 
@@ -288,7 +290,7 @@ Consequences:
 - **Accept on more than "it indexed".** Maximising indexed fraction alone picks a
   small clean spot list (88.7 % of 909 beating 72.1 % of 2837), and an a↔b swap can
   index 1988 reflections on the wrong cell. Rank on count, fraction and RMSD
-  together — **still outstanding**, Next 2.
+  together — **still outstanding**, Next 1.
 - **Seed from a sibling.** Every exposure is the same crystal, and six NMX
   configurations indexed independently agreed on orientation to 0.04–0.09°. Seeding
   also rescues layouts that never autoindex: config7 and config9 gave nothing in
