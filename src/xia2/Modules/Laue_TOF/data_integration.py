@@ -9,6 +9,8 @@ import subprocess
 from dataclasses import dataclass, field
 
 import numpy
+from cctbx import crystal, sgtbx, uctbx
+from cctbx.sgtbx import lattice_symmetry
 from dials.array_family import flex
 from dials.util.multi_dataset_handling import (
     assign_unique_identifiers,
@@ -16,11 +18,13 @@ from dials.util.multi_dataset_handling import (
 )
 from dxtbx.model import Crystal, ExperimentList
 from dxtbx.serialize import load
+from iotbx import crystal_symmetry_from_any
 
 from xia2.Driver.timing import record_step
 from xia2.Handlers.Streams import banner
 from xia2.Modules.Laue_TOF.laue_tof import (
     NO_FALLBACK,
+    ConsistencyParams,
     ExportParams,
     FileInput,
     IndexingParams,
@@ -1326,6 +1330,195 @@ def combine(
     return experiments_file, reflections_file
 
 
+# dials.cosym's default for the same test
+LATTICE_SYMMETRY_MAX_DELTA = 5.0
+
+
+def _median_cell(experiments) -> uctbx.unit_cell:
+    parameters = numpy.median(
+        [expt.crystal.get_unit_cell().parameters() for expt in experiments], axis=0
+    )
+    return uctbx.unit_cell(tuple(parameters))
+
+
+def _has_indexing_ambiguity(space_group: sgtbx.space_group, cell) -> bool:
+    """Whether the lattice has more symmetry than the space group's Laue group."""
+    symmetry = crystal.symmetry(unit_cell=cell, space_group=space_group)
+    to_minimum = symmetry.change_of_basis_op_to_minimum_cell()
+    lattice = lattice_symmetry.group(
+        symmetry.change_basis(to_minimum).unit_cell(),
+        max_delta=LATTICE_SYMMETRY_MAX_DELTA,
+    )
+    return (
+        lattice.build_derived_laue_group().order_p()
+        > space_group.build_derived_laue_group().order_p()
+    )
+
+
+def _reference_matches(reference: pathlib.Path, space_group, cell) -> bool:
+    """
+    Whether a reference is in the setting of the integrated data.
+
+    dials.cosym fails on a reference in another setting, so a mismatch is
+    reported here and the reference left out.
+    """
+    try:
+        symmetry = crystal_symmetry_from_any.extract_from(os.fspath(reference))
+    except Exception:
+        symmetry = None
+    if (
+        symmetry is None
+        or symmetry.space_group_info() is None
+        or symmetry.unit_cell() is None
+    ):
+        xia2_logger.warning(
+            f"No space group and unit cell could be read from reference_dataset"
+            f" {reference.name}, so it is not passed to dials.cosym"
+        )
+        return False
+    same_group = (
+        symmetry.space_group().type().hall_symbol() == space_group.type().hall_symbol()
+    )
+    if same_group and symmetry.unit_cell().is_similar_to(
+        cell, relative_length_tolerance=0.05, absolute_angle_tolerance=5
+    ):
+        return True
+    xia2_logger.warning(
+        f"reference_dataset {reference.name} is in {symmetry.space_group_info()}"
+        f" {_format_cell(symmetry.unit_cell())}, not the setting of the integrated"
+        f" data, {space_group.info()} {_format_cell(cell)}. It is not passed to"
+        " dials.cosym."
+    )
+    return False
+
+
+def _format_cell(cell) -> str:
+    return "(" + ", ".join(f"{x:.2f}" for x in cell.parameters()) + ")"
+
+
+def _hkl_operator(matrix) -> str:
+    """A change of Miller indices, new from old, as e.g. 'k,h,-l'."""
+    terms = []
+    for row in matrix:
+        term = ""
+        for coefficient, name in zip(row, "hkl"):
+            if coefficient == 0:
+                continue
+            sign = "-" if coefficient < 0 else ("+" if term else "")
+            size = "" if abs(coefficient) == 1 else str(abs(coefficient))
+            term += f"{sign}{size}{name}"
+        terms.append(term or "0")
+    return ",".join(terms)
+
+
+def _index_changes(before, after) -> dict[str, str]:
+    """The change of Miller indices cosym made to each experiment, by identifier."""
+    original = {expt.identifier: expt for expt in before}
+    changes = {}
+    for expt in after:
+        a_before = numpy.reshape(original[expt.identifier].crystal.get_A(), (3, 3))
+        a_after = numpy.reshape(expt.crystal.get_A(), (3, 3))
+        # one reciprocal vector, so A_after h_after = A_before h_before
+        matrix = numpy.rint(numpy.linalg.inv(a_after) @ a_before).astype(int)
+        if not (matrix == numpy.identity(3, dtype=int)).all():
+            changes[expt.identifier] = _hkl_operator(matrix)
+    return changes
+
+
+def make_indexing_consistent(
+    working_directory: pathlib.Path,
+    params: ConsistencyParams,
+    origins: list[str],
+    experiments: str = "combined.expt",
+    reflections: str = "combined.refl",
+) -> tuple[str, str]:
+    """
+    Put every exposure in one indexing convention, with dials.cosym.
+
+    Exposures are indexed one by one, so where the lattice allows more than one
+    convention they can disagree, and lawless merges them regardless. Returns
+    the experiment and reflection files the later steps should read.
+    """
+    expts = load.experiment_list(working_directory / experiments, check_format=False)
+    if len(expts) < 2:
+        return experiments, reflections
+    space_group = expts[0].crystal.get_space_group()
+    cell = _median_cell(expts)
+    if not _has_indexing_ambiguity(space_group, cell):
+        xia2_logger.info(
+            f"The lattice allows one indexing convention in {space_group.info()},"
+            " so dials.cosym is not run"
+        )
+        return experiments, reflections
+
+    xia2_logger.notice(banner("Indexing consistency"))  # type: ignore
+    command = [
+        _executable("dials.cosym"),
+        experiments,
+        reflections,
+        f"space_group={space_group.info()}",
+        f"nproc={params.nproc}",
+        "output.experiments=symmetrized.expt",
+        "output.reflections=symmetrized.refl",
+        "output.log=dials.cosym.log",
+        "output.html=dials.cosym.html",
+        "output.json=dials.cosym.json",
+    ]
+    reference = params.reference_dataset
+    if reference and not _reference_matches(reference, space_group, cell):
+        reference = None
+    if reference:
+        try:
+            _run_program(
+                command + [f"reference={os.fspath(reference)}"],
+                working_directory,
+                "dials.cosym",
+            )
+        except ValueError as e:
+            # DIALS defect 3 in the plan: cosym's reference path needs a
+            # monochromatic beam
+            reason = str(e).strip().splitlines()[-1].rsplit(": ", 1)[-1]
+            xia2_logger.warning(
+                f"dials.cosym failed with reference_dataset {reference.name}"
+                f" ({reason}), so it is run again without it"
+            )
+            reference = None
+    if not reference:
+        _run_program(command, working_directory, "dials.cosym")
+    result_files.record_log(working_directory / "dials.cosym.log")
+
+    output = load.experiment_list(
+        working_directory / "symmetrized.expt", check_format=False
+    )
+    names = dict(zip(expts.identifiers(), origins))
+    missing = [names[i] for i in expts.identifiers() if i not in output.identifiers()]
+    if missing:
+        xia2_logger.warning(
+            f"dials.cosym left out {', '.join(missing)}, which the rest of the run"
+            " does not include"
+        )
+    changes = _index_changes(expts, output)
+    if not changes:
+        xia2_logger.info(f"All {len(output)} exposures share one indexing convention")
+    for operator in sorted(set(changes.values())):
+        reindexed = [names[i] for i, op in changes.items() if op == operator]
+        xia2_logger.info(
+            f"Reindexed {len(reindexed)} of {len(output)} exposures by h,k,l ->"
+            f" {operator}: {', '.join(reindexed)}"
+        )
+    if reference:
+        xia2_logger.info(f"The indexing convention follows {reference.name}")
+    else:
+        kept = [names[i] for i in output.identifiers() if i not in changes]
+        xia2_logger.info(
+            "With no reference_dataset, the indexing convention is the one"
+            f" {kept[0] if kept else 'no exposure'} was indexed in"
+        )
+    result_files.record_data(working_directory / "symmetrized.expt")
+    result_files.record_data(working_directory / "symmetrized.refl")
+    return "symmetrized.expt", "symmetrized.refl"
+
+
 def _intensity_choice(reflections: pathlib.Path, params: ExportParams) -> str:
     """
     Which intensities to export.
@@ -1591,11 +1784,22 @@ def run_data_integration(
     experiments_file, reflections_file = combine(
         run_directory, results, setup.export_params
     )
+    experiments, reflections = experiments_file.name, reflections_file.name
+    if "cosym" in setup.options.steps:
+        experiments, reflections = make_indexing_consistent(
+            run_directory,
+            setup.consistency_params,
+            [result.name for result in indexed],
+            experiments,
+            reflections,
+        )
     if "export" in setup.options.steps:
-        export_shelx(run_directory, setup.export_params)
+        export_shelx(run_directory, setup.export_params, experiments, reflections)
     if "unmerged_mtz" not in setup.options.steps:
         return results
-    mtz_file = unmerged_mtz(run_directory, setup.export_params)
+    mtz_file = unmerged_mtz(
+        run_directory, setup.export_params, experiments, reflections
+    )
 
     if "lawless" in setup.options.steps:
         from xia2.Modules.Laue_TOF.laue_tof_scale import scale
@@ -1604,7 +1808,7 @@ def run_data_integration(
             run_directory,
             mtz_file,
             setup.lawless_params,
-            _lorentz_applied(reflections_file),
+            _lorentz_applied(run_directory / reflections),
             setup.options.steps,
         )
     return results

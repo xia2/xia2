@@ -471,6 +471,18 @@ class LawlessParams:
 
 
 @dataclass
+class ConsistencyParams:
+    reference_dataset: pathlib.Path | None = None
+    nproc: int = 1
+
+    @classmethod
+    def from_phil(cls, params: iotbx.phil.scope_extract) -> ConsistencyParams:
+        return cls(
+            _resolved_file(params.reference_dataset), params.multiprocessing.nproc
+        )
+
+
+@dataclass
 class AlgorithmParams:
     steps: list[str] = field(default_factory=list)
     nproc: int = 1
@@ -491,6 +503,7 @@ class LaueTOFSetup:
     integration_params: IntegrationParams
     export_params: ExportParams
     lawless_params: LawlessParams
+    consistency_params: ConsistencyParams
     options: AlgorithmParams
 
 
@@ -581,6 +594,7 @@ def setup_from_phil(params: iotbx.phil.scope_extract) -> LaueTOFSetup:
         integration_params=IntegrationParams.from_phil(params, file_input),
         export_params=ExportParams.from_phil(params),
         lawless_params=LawlessParams.from_phil(params),
+        consistency_params=ConsistencyParams.from_phil(params),
         options=AlgorithmParams.from_phil(params),
     )
     _log_setup(setup)

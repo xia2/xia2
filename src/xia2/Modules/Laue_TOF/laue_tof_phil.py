@@ -48,6 +48,14 @@ space_group = None
   .type = space_group
   .help = "Space group to be used for indexing and integration."
   .expert_level = 0
+reference_dataset = None
+  .type = path
+  .help = "An MTZ, PDB or mmCIF file whose indexing convention the run should"
+          "follow where the lattice allows more than one. dials.cosym receives"
+          "it only if its space group and unit cell match the setting of the"
+          "integrated data; otherwise it is ignored with a warning, and the"
+          "convention is that of the first exposure."
+  .expert_level = 0
 d_min = None
   .type = float
   .help = "High resolution limit of the data that is kept, in Angstrom."
@@ -461,7 +469,7 @@ scaling {
 
 workflow_phil_str = """
 workflow {
-  steps = *find_spots *index *refine *integrate *combine *export \
+  steps = *find_spots *index *refine *integrate *combine *cosym *export \
           *unmerged_mtz *lawless *report
     .type = choice(multi=True)
     .help = "Option to turn off particular steps. Multiple choices should be of"
