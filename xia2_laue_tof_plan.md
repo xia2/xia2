@@ -51,6 +51,14 @@ tests and docs, not structure.
 6. **Metric symmetry from `dials.refine_bravais_settings`** when no `space_group`
    is given. lawless takes the symmetry from the MTZ, which is whatever the
    experiments carry; nothing checks it any more.
+7. **Rerun part of a finished run**, e.g. integration onward from its
+   `refined.expt` with other settings, instead of starting from import.
+   `workflow.steps` can only stop a run early: import always runs, and
+   everything goes into one `processing/`, which a rerun would overwrite. Needs a
+   layout first: where a rerun's files
+   go, how it records which run and step it started from, and what its
+   `results/` holds. Comparing integration and scaling settings on MANDI
+   (2025B, 2026-11-11) took a full rerun each time, ~25 min.
 
 ### Testing convention
 
