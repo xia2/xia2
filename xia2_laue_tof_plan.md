@@ -150,12 +150,16 @@ Each cost a session; none is visible from the code.
   Level 1 on MaNDi is 40 panel groups × 6 parameters against ~100 spots per
   exposure; hCAII keeps 37 of 40 at their DetCal positions and refines to
   0.7–1.3 px.
-- **iBIX needs `refinement.phil` with `separate_independent_sets=False`.** Each
+- **Mixed panel pixel sizes need `separate_independent_sets=False`.** Each
   exposure has its own detector, so dials.refine runs one job per exposure and
   recombines them through a per-experiment RMSD table it leaves empty when panel
-  pixel sizes differ, as iBIX's calibrated ones do: `IndexError` at
-  `refine.py:510`. One job instead: 30 TIM exposures, 4470 parameters, 7 min.
-  Not the default, as MaNDi would then refine every exposure in one matrix.
+  pixel sizes differ: `IndexError` at `refine.py:510`. The refine step passes it
+  whenever they differ — iBIX, and MaNDi with a DetCal. One job: 30 TIM
+  exposures, 4470 parameters, 7 min.
+- **A DetCal is more than panel positions.** WIDTH/HEIGHT give the pixel size
+  (MANDI 2025B: 0.628 mm against dxtbx's 0.618) and the `7` record gives L1
+  (30.074 m against 30.000). On a C2 protein, positions alone refined to
+  1.3–2.5 px with 35–55 % indexed; all three gave 0.9–1.3 px and 66–80 %.
 - **`max_strong` is per exposure**, since the predictor assertion it guards is
   reached per refinement job (`dials.refine` refines each exposure separately and
   recombines).

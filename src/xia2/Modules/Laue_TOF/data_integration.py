@@ -236,15 +236,21 @@ def apply_detector_calibration(experiments: pathlib.Path, detcal: pathlib.Path) 
 
     Conventions: Base -> fast axis, Up -> slow, Center is the panel midpoint in
     cm, DETNUM matches the dxtbx panel "bank<DETNUM>". Base and Up carry five
-    decimals, so slow is re-orthogonalised against fast.
+    decimals, so slow is re-orthogonalised against fast. WIDTH/HEIGHT set the
+    pixel size and the "7" record sets L1: both are part of the calibration.
     """
     import numpy as np
 
     cal = {}
+    l1_mm = None
     for line in detcal.read_text().splitlines():
         f = line.split()
+        if len(f) >= 2 and f[0] == "7":
+            l1_mm = float(f[1]) * 10.0
         if len(f) >= 17 and f[0] == "5":
             cal[int(f[1])] = (
+                int(f[2]),
+                int(f[3]),
                 float(f[4]) * 10.0,
                 float(f[5]) * 10.0,
                 np.array([float(f[8]), float(f[9]), float(f[10])]) * 10.0,
@@ -262,7 +268,10 @@ def apply_detector_calibration(experiments: pathlib.Path, detcal: pathlib.Path) 
         if not digits or int(digits) not in cal:
             missing.append(panel.get_name())
             continue
-        width, height, centre, base, up = cal[int(digits)]
+        n_rows, n_cols, width, height, centre, base, up = cal[int(digits)]
+        if (n_cols, n_rows) != tuple(panel.get_image_size()):
+            mismatched.append(panel.get_name())
+            continue
         fast = base / np.linalg.norm(base)
         slow = up - np.dot(up, fast) * fast
         slow /= np.linalg.norm(slow)
@@ -273,18 +282,23 @@ def apply_detector_calibration(experiments: pathlib.Path, detcal: pathlib.Path) 
             mismatched.append(panel.get_name())
             continue
         origin = centre - 0.5 * width * fast - 0.5 * height * slow
+        panel.set_pixel_size((width / n_cols, height / n_rows))
         panel.set_frame(tuple(fast), tuple(slow), tuple(origin))
         applied += 1
     if mismatched:
         raise ValueError(
-            f"{detcal.name} does not describe this detector: the axes of"
-            f" {len(mismatched)} panel(s) disagree by more than 25 deg, starting"
-            f" with {mismatched[0]}"
+            f"{detcal.name} does not describe this detector: the axes or pixel"
+            f" counts of {len(mismatched)} panel(s) disagree, starting with"
+            f" {mismatched[0]}"
         )
+    if l1_mm is not None:
+        for expt in expts:
+            expt.beam.set_sample_to_source_distance(l1_mm)
     expts.as_file(experiments)
     xia2_logger.info(
         f"Applied detector calibration {detcal.name} to {applied} panel(s)"
         + (f", {len(missing)} not in the file" if missing else "")
+        + (f"; L1 = {l1_mm / 1000.0:.4f} m" if l1_mm is not None else "")
     )
 
 
@@ -845,6 +859,11 @@ DETECTOR_PANELS = "hierarchical"
 DETECTOR_HIERARCHY_LEVEL = 1
 
 
+def _mixed_pixel_sizes(experiments: pathlib.Path) -> bool:
+    expts = load.experiment_list(experiments, check_format=False)
+    return len({panel.get_pixel_size() for e in expts for panel in e.detector}) > 1
+
+
 def refine(working_directory: pathlib.Path, params: RefinementParams) -> None:
     """Run dials.refine on the indexing solution, for every exposure at once."""
     command = [
@@ -857,6 +876,10 @@ def refine(working_directory: pathlib.Path, params: RefinementParams) -> None:
         # MaNDi's 40 panels outnumber ~100 spots per exposure; those keep the DetCal
         "refinement.parameterisation.auto_reduction.action=fix",
     ]
+    if _mixed_pixel_sizes(working_directory / "indexed.expt"):
+        # dials.refine recombines per-exposure jobs through a table it leaves
+        # empty when panel pixel sizes differ (IndexError, refine.py:510)
+        command.append("separate_independent_sets=False")
     if params.phil:
         command.insert(1, os.fspath(params.phil))
     xia2_logger.notice(banner("Refining"))  # type: ignore
