@@ -61,6 +61,9 @@ starting_geometry = None
 grouping = None
   .type = str
   .help = "Path to a .yml file defining grouping structure during processing"
+gpu = False
+  .type = bool
+  .help = "If True, use gpu variants of dials processing algorithms"
 multiprocessing {
   nproc = Auto
     .type = int
@@ -340,6 +343,7 @@ def run_xia2_ssx(
         wait_for_images_method=params.wait_for_images.method,
         wait_for_images_timeout=params.wait_for_images.timeout,
         wait_for_images_interval=params.wait_for_images.interval,
+        gpu=params.gpu,
     )
 
     if params.assess_crystals.images_to_use:

@@ -39,9 +39,13 @@ from xia2.Modules.SSX.data_integration_programs import (
     combine_with_reference,
     run_refinement,
     ssx_find_spots,
+    ssx_find_spots_gpu,
     ssx_index,
+    ssx_index_gpu,
     ssx_integrate,
+    ssx_integrate_gpu,
 )
+from xia2.Modules.SSX.load_gpu_executables import check_gpu_compatibility
 from xia2.Modules.SSX.reporting import (
     condensed_metric_unit_cell_info,
     condensed_unit_cell_info,
@@ -90,6 +94,8 @@ class AlgorithmParams:
     wait_for_images_method: str = "swmr"
     wait_for_images_timeout: float = 3600
     wait_for_images_interval: float = 10
+    gpu: bool = False
+    gpu_executables: dict[str, Any] = field(default_factory=dict)
 
 
 def wait_for_batch_images(
@@ -232,7 +238,16 @@ def process_batch(
         integration_params.output_nuggets_dir = nuggets_dir
 
     if "find_spots" in options.steps:
-        strong = ssx_find_spots(working_directory, spotfinding_params)
+        if options.gpu:
+            strong = ssx_find_spots_gpu(
+                working_directory,
+                spotfinding_params,
+                options.gpu_executables["spotfinder"],
+            )
+        else:
+            strong = ssx_find_spots(working_directory, spotfinding_params)
+            if strong:
+                strong.as_file(working_directory / "strong.refl")
         if not strong:  # No strong spots, rare but could happen (e.g. blank images)
             # Make sure correct metadata returned to allow reporting for the batch
             data["n_hits"] = 0
@@ -244,7 +259,6 @@ def process_batch(
                 if "integrate" in options.steps:
                     progress_reporter.add_integration_result(data)
             return data
-        strong.as_file(working_directory / "strong.refl")
         n_hits = np.sum(
             np.bincount(flumpy.to_numpy(strong["id"])) >= indexing_params.min_spots
         )
@@ -262,14 +276,21 @@ def process_batch(
             expt, refl, large_clusters = (None, None, None)
             data["n_hits"] = 0
         else:
-            expt, refl, summary = ssx_index(working_directory, indexing_params)
+            if options.gpu:
+                expt, refl, summary = ssx_index_gpu(
+                    working_directory,
+                    indexing_params,
+                    options.gpu_executables["indexer"],
+                )
+            else:
+                expt, refl, summary = ssx_index(working_directory, indexing_params)
+                if refl and expt:  # Only save non-empty datastructures
+                    expt.as_file(working_directory / "indexed.expt")
+                    refl.as_file(working_directory / "indexed.refl")
             large_clusters = summary["large_clusters"]
             data["n_images_indexed"] = summary["n_images_indexed"]
         if "n_hits" not in data:  # e.g. if just doing indexing step
             data["n_hits"] = summary["n_hits"]
-        if refl and expt:  # Only save non-empty datastructures
-            expt.as_file(working_directory / "indexed.expt")
-            refl.as_file(working_directory / "indexed.refl")
         if large_clusters:
             xia2_logger.info(f"{condensed_unit_cell_info(large_clusters)}")
         if progress_reporter:
@@ -284,7 +305,14 @@ def process_batch(
                 progress_reporter.add_integration_result(data)
             return data
     if "integrate" in options.steps:
-        integration_summary = ssx_integrate(working_directory, integration_params)
+        if options.gpu:
+            integration_summary = ssx_integrate_gpu(
+                working_directory,
+                integration_params,
+                options.gpu_executables["integrator"],
+            )
+        else:
+            integration_summary = ssx_integrate(working_directory, integration_params)
         large_clusters = integration_summary["large_clusters"]
         if large_clusters:
             xia2_logger.info(f"{condensed_unit_cell_info(large_clusters)}")
@@ -1242,6 +1270,14 @@ def run_data_integration(
         raise ValueError(
             "Unable to successfully import images, please check input filepaths"
         )
+
+    if options.gpu:
+        executables = check_gpu_compatibility(imported_expts)
+        if not executables:
+            raise ValueError(
+                "Unable to run gpu programs - check all conditions are met."
+            )
+        options.gpu_executables = executables
 
     # If space group and unit cell not both given, then assess the crystals
     if not (indexing_params.space_group and indexing_params.unit_cell):

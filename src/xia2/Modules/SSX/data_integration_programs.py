@@ -5,6 +5,9 @@ import errno
 import json
 import logging
 import os
+import shutil
+import subprocess
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from functools import reduce
 from io import StringIO
@@ -159,6 +162,55 @@ class IntegrationParams:
         )
 
 
+def ssx_find_spots_gpu(
+    working_directory: Path,
+    spotfinding_params: SpotfindingParams,
+    executable: Path,
+) -> flex.reflection_table | None:
+    if not (working_directory / "imported.expt").is_file():
+        raise ValueError(f"Data has not yet been imported into {working_directory}")
+    xia2_logger.notice(banner("Spotfinding"))  # type: ignore
+    logfile = "dials_gpu.find_spots.log"
+    with (
+        run_in_directory(working_directory),
+        log_to_file(logfile) as dials_logger,
+        record_step("spotfinder"),
+    ):
+        imported_expts = load.experiment_list("imported.expt", check_format=True)
+        n_images = len(imported_expts)
+        image_file = imported_expts[0].imageset.paths()[0]
+        start_index = imported_expts.scans()[0].get_image_range()[0] - 1
+        with (
+            open(os.devnull, "w") as devnull,
+            redirect_stdout(devnull),
+            redirect_stderr(devnull),
+        ):
+            cmd = [
+                executable,
+                image_file,
+                "--save-h5",
+                "--algorithm",
+                "dispersion_extended",
+                "--start-index",
+                str(start_index),
+                "--images",
+                str(n_images),
+            ]
+            result = subprocess.run(cmd)  # type: ignore
+            assert not result.returncode and not result.stderr
+        assert Path("results_ffs.h5").is_file()
+        shutil.move(
+            "results_ffs.h5", "strong.refl"
+        )  # FIXME add option to set filename in spotfinder
+        reflections = flex.reflection_table.from_file("strong.refl")
+        plot = spot_counts_per_image_plot(reflections)
+        out_ = "Histogram of per-image spot count:\n" + plot
+        dials_logger.info(out_)
+        xia2_logger.info(out_)
+
+    return reflections
+
+
 def ssx_find_spots(
     working_directory: Path,
     spotfinding_params: SpotfindingParams,
@@ -284,6 +336,96 @@ def clusters_from_experiments(
         )
 
     return cluster_plots, large_clusters
+
+
+def ssx_index_gpu(
+    working_directory: Path,
+    indexing_params: IndexingParams,
+    executable: Path,
+) -> tuple[ExperimentList, flex.reflection_table, dict]:
+    if not (working_directory / "imported.expt").is_file():
+        raise ValueError(f"Data has not yet been imported into {working_directory}")
+    if not (working_directory / "strong.refl").is_file():
+        raise ValueError(f"Unable to find spotfinding results in {working_directory}")
+    xia2_logger.notice(banner("Indexing"))  # type: ignore
+    with run_in_directory(working_directory):
+        logfile = "dials_gpu.ssx_index.log"
+        with log_to_file(logfile) as dials_logger, record_step("ssx_index"):
+            assert indexing_params.unit_cell is not None
+            uc = [str(i) for i in list(indexing_params.unit_cell.parameters())]
+            cmd = [
+                executable,
+                "-e",
+                "imported.expt",
+                "-r",
+                "strong.refl",
+                "--output-summary",
+                "-c",
+            ] + uc
+            # block printing from rstbx
+            with (
+                open(os.devnull, "w") as devnull,
+                redirect_stdout(devnull),
+                redirect_stderr(devnull),
+            ):
+                result = subprocess.run(cmd)  # type: ignore
+                assert not result.returncode and not result.stderr
+            assert Path("indexed.expt").is_file()
+            assert Path("indexed.refl").is_file()
+            assert Path("results_summary.json").is_file()
+
+            with open("results_summary.json", "r") as f:
+                summary_data = json.load(f)
+            indexed_reflections = flex.reflection_table.from_file("indexed.refl")
+            indexed_experiments = load.experiment_list("indexed.expt")
+
+            n_images = reduce(
+                lambda a, v: a + (v[0]["n_indexed"] > 0), summary_data.values(), 0
+            )
+            indexing_success_per_image = [
+                bool(v[0]["n_indexed"]) for v in summary_data.values()
+            ]
+            report = (
+                "Summary of images sucessfully indexed\n"
+                + make_summary_table(summary_data)
+                + f"\n{indexed_reflections.size()} spots indexed on {n_images} images"
+            )
+
+            dials_logger.info(report)
+            n_hits = sum(
+                v[0]["n_strong"] > indexing_params.min_spots
+                for v in summary_data.values()
+            )
+
+            # Report on clustering, and generate html report and json output
+            if indexed_experiments:
+                cluster_plots, large_clusters = clusters_from_experiments(
+                    indexed_experiments
+                )
+            else:
+                cluster_plots, large_clusters = ({}, [])
+
+            summary_plots = {}
+            if indexed_experiments:
+                summary_plots = generate_plots(summary_data)
+            indexing_rate = f"{100 * n_images / n_hits:.2f}" if n_hits else "-"
+            output_ = (
+                f"{indexed_reflections.size()} spots indexed on {n_images} images ({indexing_rate}% of hits indexed)\n"
+                + f"{indexing_summary_output(summary_data, summary_plots)}"
+            )
+            xia2_logger.info(output_)
+            summary_plots.update(cluster_plots)
+            if summary_plots:
+                generate_html_report(summary_plots, "dials.ssx_index.html")
+                with open("dials.ssx_index.json", "w") as outfile:
+                    json.dump(summary_plots, outfile, indent=2)
+            summary_for_xia2 = {
+                "n_images_indexed": n_images,
+                "large_clusters": large_clusters,
+                "success_per_image": indexing_success_per_image,
+                "n_hits": n_hits,
+            }
+    return indexed_experiments, indexed_reflections, summary_for_xia2
 
 
 def ssx_index(
@@ -467,6 +609,80 @@ def run_refinement(
     refiner.print_panel_rmsd_table()
     sh.flush()
     xia2_logger.info(stream.getvalue())
+
+
+def ssx_integrate_gpu(
+    working_directory: Path,
+    integration_params: IntegrationParams,
+    executable: Path,
+) -> dict:
+    xia2_logger.notice(banner("Integrating"))  # type: ignore
+    summary_for_xia2: dict = {"DataFiles": {"tags": [], "filenames": []}}
+    n_refl, n_cryst = (0, 0)
+    if not (
+        (working_directory / "indexed.expt").is_file()
+        and (working_directory / "indexed.refl").is_file()
+    ):
+        summary_for_xia2["n_cryst_integrated"] = n_cryst
+        summary_for_xia2["large_clusters"] = []
+        return summary_for_xia2
+    with run_in_directory(working_directory):
+        logfile = "dials_gpu.ssx_integrate.log"
+        with log_to_file(logfile) as dials_logger, record_step("ssx_integrate"):
+            # block printing from rstbx
+            with (
+                open(os.devnull, "w") as devnull,
+                redirect_stdout(devnull),
+                redirect_stderr(devnull),
+            ):
+                cmd = [executable, "-e", "indexed.expt", "-r", "indexed.refl"]
+                result = subprocess.run(cmd)  # type: ignore
+                if result.stderr:
+                    dials_logger.info(result.stderr)
+                assert not result.returncode and not result.stderr
+            assert Path("integrated.expt").is_file()
+            assert Path("integrated.refl").is_file()
+            integrated_crystal_symmetries = []
+            refls = flex.reflection_table.from_file("integrated.refl")
+            int_expt = load.experiment_list("integrated.expt", check_format=False)
+            n_refl = refls.size()
+            n_cryst = len(int_expt)
+
+            summary_for_xia2["DataFiles"]["tags"].append(
+                f"integrated {working_directory.name}"
+            )
+            summary_for_xia2["DataFiles"]["filenames"].append(
+                working_directory / "integrated.refl"
+            )
+            summary_for_xia2["DataFiles"]["tags"].append(
+                f"integrated {working_directory.name}"
+            )
+            summary_for_xia2["DataFiles"]["filenames"].append(
+                working_directory / "integrated.expt"
+            )
+            integrated_crystal_symmetries = [
+                crystal.symmetry(
+                    unit_cell=copy.deepcopy(cryst.get_unit_cell()),
+                    space_group=copy.deepcopy(cryst.get_space_group()),
+                )
+                for cryst in int_expt.crystals()
+            ]
+            xia2_logger.info(f"{n_refl} reflections integrated from {n_cryst} crystals")
+
+            # Report on clustering, and generate html report and json output
+
+            if integrated_crystal_symmetries:
+                _, large_clusters = report_on_crystal_clusters(
+                    integrated_crystal_symmetries,
+                    make_plots=True,
+                )
+            else:
+                large_clusters = {}
+
+            summary_for_xia2["n_cryst_integrated"] = n_cryst
+            summary_for_xia2["large_clusters"] = large_clusters
+
+    return summary_for_xia2
 
 
 def ssx_integrate(
