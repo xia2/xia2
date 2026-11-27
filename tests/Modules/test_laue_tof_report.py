@@ -3,8 +3,11 @@ from __future__ import annotations
 import pathlib
 
 from xia2.Modules.Laue_TOF.laue_tof_report import (
+    lawless_tables,
+    loggraph_tables,
     normalisation_plot,
     parse_lambdanorm,
+    summary_table,
 )
 
 # The shape lawless writes: a gnuplot script with the numbers in named inline
@@ -71,3 +74,86 @@ def test_normalisation_plot_without_a_curve(tmp_path: pathlib.Path):
 
     assert normalisation_plot(path) is None
     assert parse_lambdanorm(path) == {}
+
+
+# Two loggraph tables as lawless writes them: one with "===" in its title, one
+# with a comment between header and data, both ending in the dataset name.
+LAWLESS_LOG = """\
+ some prose before
+$TABLE:  === Scales v rotation range, FROMDIALS:
+$GRAPHS:Mn(k) & 0k (theta=0) v. batch:N:1,5,6:
+ $$
+    N  Run    Phi    Batch     Mn(k)   $$ $$
+    1    1    0.00       1     5.2054
+    3    1    0.00     201     3.5490
+$$
+$TABLE:  Run   1, standard deviation v. Intensity, FROMDIALS:
+$GRAPHS: Sigma(scatter/SD):N:2,9,10:
+
+                         Fulls, all
+ $$
+Range  Mn(I)       NF  $$ some comment $$
+   1       0     3454
+   2       -    10504
+$$
+<B><FONT COLOR="#FF0000"><!--SUMMARY_BEGIN-->
+Summary data for        Project: xia2.laue_tof Crystal: XTAL Dataset: FROMDIALS
+
+                                           Overall  InnerShell  OuterShell
+Low resolution limit                       15.60     15.60      2.59
+Rmerge  (all I+ and I-)                    0.745     0.121     1.017
+
+Rmerge in top intensity bin                0.290        -         -
+DelAnom correlation between half-sets      0.011     0.026    -0.018
+
+Estimates of resolution limits in reciprocal lattice directions:
+  Along    1.00 a* + 0.07 c*   ~= hkl direction   15   0   1
+Average unit cell:   178.98   54.53   80.10   90.00  108.33   90.00
+$$ <!--SUMMARY_END--></FONT></B>
+"""
+
+
+def test_loggraph_tables():
+    """Each $TABLE becomes its header row then its data rows, title tidied."""
+    tables = loggraph_tables(LAWLESS_LOG)
+
+    assert [title for title, _ in tables] == [
+        "Scales v rotation range",
+        "Run   1, standard deviation v. Intensity",
+    ]
+    scales, sd = (rows for _, rows in tables)
+    assert scales[0] == ["N", "Run", "Phi", "Batch", "Mn(k)"]
+    assert scales[2] == ["3", "1", "0.00", "201", "3.5490"]
+    # the comment between the header and the data is not a row
+    assert sd == [["Range", "Mn(I)", "NF"], ["1", "0", "3454"], ["2", "-", "10504"]]
+
+
+def test_summary_table_stops_at_the_prose():
+    """Rows that merely end in three numbers after the table are not taken."""
+    lines = LAWLESS_LOG.split("<!--SUMMARY_BEGIN-->")[1].splitlines()
+
+    table = summary_table(lines)
+
+    assert table == [
+        ["", "Overall", "Inner shell", "Outer shell"],
+        ["Low resolution limit", "15.60", "15.60", "2.59"],
+        ["Rmerge  (all I+ and I-)", "0.745", "0.121", "1.017"],
+        ["Rmerge in top intensity bin", "0.290", "-", "-"],
+        ["DelAnom correlation between half-sets", "0.011", "0.026", "-0.018"],
+    ]
+
+
+def test_lawless_tables(tmp_path: pathlib.Path):
+    """The summary comes first, then the loggraph tables; no log, no tables."""
+    log = tmp_path / "lawless.log"
+    log.write_text(LAWLESS_LOG)
+
+    tables = lawless_tables(log)
+
+    assert [t["title"] for t in tables] == [
+        "Summary",
+        "Scales v rotation range",
+        "Run   1, standard deviation v. Intensity",
+    ]
+    assert tables[0]["row_header"] and not tables[1]["row_header"]
+    assert lawless_tables(tmp_path / "missing.log") == []

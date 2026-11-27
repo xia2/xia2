@@ -506,7 +506,8 @@ The added panel holds what the standard page cannot know: the fitted `w(λ)` wit
 1σ band and the binned observations behind it, read from `LAMBDANORM`'s inline
 blocks; each exposure's wavelength band from `ALAMBD`/`DELAMB`; profile against
 summation intensities from the **unscaled** MTZ, the only file carrying both; and
-what lawless fitted, from the XML.
+what lawless fitted, from the XML. A collapsed "lawless tables" panel carries
+lawless's summary and every loggraph `$TABLE` from its log, as tables.
 
 `templates/report.html` gained an empty `{% block extra_panels %}` for this — one
 line upstream, no duplicated template, reusable by any pipeline. A failure writing

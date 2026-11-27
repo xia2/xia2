@@ -3,4 +3,24 @@
 {% block extra_panels %}
     {{ macros.panel('Laue wavelength normalisation', 'laue', laue_graphs,
                     tables=laue_tables, show=True) }}
+    {% if lawless_tables %}
+    <div class="panel panel-default">
+        <div class="panel-heading" data-toggle="collapse" data-target="#collapse_lawless_tables">
+            <h4 class="panel-title">
+                <a>lawless tables</a>
+            </h4>
+        </div>
+        <div id="collapse_lawless_tables" class="panel-collapse collapse">
+            <div class="panel-body">
+                <div class="container-fluid">
+                    {% for item in lawless_tables %}
+                        <h5>{{ item.title }}</h5>
+                        {{ macros.table(item.rows, has_column_header=true,
+                                        has_row_header=item.row_header) }}
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+    {% endif %}
 {% endblock %}

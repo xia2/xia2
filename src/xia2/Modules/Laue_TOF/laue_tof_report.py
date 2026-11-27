@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 from collections import OrderedDict
 
 import gemmi
@@ -30,7 +31,7 @@ from jinja2 import ChoiceLoader, Environment, PackageLoader
 
 from xia2.Handlers.Streams import banner
 from xia2.Modules.Analysis import phil_scope
-from xia2.Modules.Laue_TOF.laue_tof_scale import lawless_xml
+from xia2.Modules.Laue_TOF.laue_tof_scale import lawless_log_sections, lawless_xml
 from xia2.Modules.Laue_TOF.util import result_files
 from xia2.Modules.Report import Report
 from xia2.XIA2Version import Version
@@ -225,6 +226,61 @@ def normalisation_table(xmlout: pathlib.Path) -> list[list[str]] | None:
     return None
 
 
+def loggraph_tables(text: str) -> list[tuple[str, list[list[str]]]]:
+    """
+    Every CCP4 loggraph $TABLE in a log, as (title, header row then data rows).
+
+    A table is "$TABLE: title: $GRAPHS ... $$ header $$ comment $$ data $$".
+    """
+    tables = []
+    for block in text.split("$TABLE")[1:]:
+        parts = block.split("$$")
+        if len(parts) < 4:
+            continue
+        title = parts[0].lstrip(":").splitlines()[0].strip().rstrip(":").strip()
+        # drop the "===" decoration and the trailing ", <dataset name>"
+        title = re.sub(r",\s*\w+$", "", title.strip("= ").strip())
+        rows = [line.split() for line in parts[3].splitlines() if line.strip()]
+        if rows:
+            tables.append((title, [parts[1].split()] + rows))
+    return tables
+
+
+# A summary row: a label, then a number or "-" per shell (overall, inner, outer)
+_VALUE = r"(-?\d[\d.]*|-)"
+_SUMMARY_ROW = re.compile(
+    rf"^\s*([A-Za-z(].*?)\s{{2,}}{_VALUE}\s+{_VALUE}\s+{_VALUE}\s*$"
+)
+
+
+def summary_table(lines: list[str]) -> list[list[str]] | None:
+    """lawless's closing summary as a table; the prose after it is left out."""
+    rows = []
+    for line in lines:
+        match = _SUMMARY_ROW.match(line)
+        if match:
+            rows.append(list(match.groups()))
+        elif rows and line.strip():
+            # resolution estimates and the cell follow, some ending in 3 numbers
+            break
+    if not rows:
+        return None
+    return [["", "Overall", "Inner shell", "Outer shell"]] + rows
+
+
+def lawless_tables(logfile: pathlib.Path) -> list[dict]:
+    """The summary and every loggraph table in a lawless log, for the report."""
+    if not logfile.is_file():
+        return []
+    tables = []
+    summary = summary_table(lawless_log_sections(logfile)[1])
+    if summary:
+        tables.append({"title": "Summary", "rows": summary, "row_header": True})
+    for title, rows in loggraph_tables(logfile.read_text()):
+        tables.append({"title": title, "rows": rows, "row_header": False})
+    return tables
+
+
 def _resolution_stats(report: Report, params) -> tuple[list, list, dict]:
     """
     Report.resolution_plots_and_stats without the anomalous statistics.
@@ -346,10 +402,12 @@ def generate_report(
     json_data.update(laue_graphs)
 
     laue_tables = []
+    log_tables: list[dict] = []
     if lawless_directory:
         table = normalisation_table(lawless_directory / "lawless.xml")
         if table:
             laue_tables.append(table)
+        log_tables = lawless_tables(lawless_directory / "lawless.log")
 
     environment = Environment(
         loader=ChoiceLoader(
@@ -374,6 +432,7 @@ def generate_report(
         misc_graphs=misc_graphs,
         laue_graphs=laue_graphs,
         laue_tables=laue_tables,
+        lawless_tables=log_tables,
         styles={},
         xia2_version=Version,
         log_text="",
@@ -386,7 +445,7 @@ def generate_report(
     result_files.record_data(html_file)
     result_files.record_data(json_file)
     xia2_logger.info(
-        f"Wrote {html_file.name}, with {len(laue_graphs)} Laue plot(s) beside the"
-        " standard analysis"
+        f"Wrote {html_file.name}, with {len(laue_graphs)} Laue plot(s) and"
+        f" {len(log_tables)} lawless table(s) beside the standard analysis"
     )
     return html_file
