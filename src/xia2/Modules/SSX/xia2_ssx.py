@@ -123,6 +123,11 @@ dials_import.phil = None
           "defined in the phil file."
   .expert_level=3
 spotfinding {
+  backend = *dials quicken
+    .type = choice
+    .help = "The spotfinder: DIALS (dials.find_spots), or quicken (run as a"
+            "separate program, quicken.executable) for comparison."
+    .expert_level=3
   min_spot_size = 3
     .type = int
     .help = "The minimum spot size to allow in spotfinding."
@@ -139,6 +144,11 @@ spotfinding {
     .expert_level=3
 }
 indexing {
+  backend = *dials quicken
+    .type = choice
+    .help = "The indexer: DIALS (dials.ssx_index), or quicken (run as a"
+            "separate program, quicken.executable) for comparison."
+    .expert_level=3
   unit_cell = None
     .type = unit_cell
     .expert_level=0
@@ -157,6 +167,13 @@ indexing {
     .help = "Phil options file to use for indexing. Parameters defined in"
             "the xia2.ssx phil scope will take precedent over identical options"
             "defined in the phil file."
+    .expert_level=3
+}
+quicken {
+  executable = quicken
+    .type = str
+    .help = "The quicken program, for spotfinding.backend=quicken or"
+            "indexing.backend=quicken."
     .expert_level=3
 }
 integration {

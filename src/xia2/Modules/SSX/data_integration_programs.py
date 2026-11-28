@@ -5,6 +5,8 @@ import errno
 import json
 import logging
 import os
+import shlex
+import subprocess
 from dataclasses import dataclass
 from functools import reduce
 from io import StringIO
@@ -56,6 +58,8 @@ class SpotfindingParams:
     d_max: float | None = None
     nproc: int = 1
     phil: Path | None = None
+    backend: str = "dials"
+    quicken: str = "quicken"
 
     @classmethod
     def from_phil(cls, params):
@@ -73,6 +77,8 @@ class SpotfindingParams:
             params.d_max,
             params.multiprocessing.nproc,
             spotfinding_phil,
+            backend=params.spotfinding.backend,
+            quicken=params.quicken.executable,
         )
 
 
@@ -85,6 +91,8 @@ class IndexingParams:
     nproc: int = 1
     phil: Path | None = None
     output_nuggets_dir: Path | None = None
+    backend: str = "dials"
+    quicken: str = "quicken"
 
     @classmethod
     def from_phil(cls, params):
@@ -111,6 +119,8 @@ class IndexingParams:
             params.indexing.min_spots,
             params.multiprocessing.nproc,
             indexing_phil,
+            backend=params.indexing.backend,
+            quicken=params.quicken.executable,
         )
 
 
@@ -157,6 +167,103 @@ class IntegrationParams:
             params.multiprocessing.nproc,
             integration_phil,
         )
+
+
+def run_quicken(executable: str, args: list[str], logfile: str) -> None:
+    """Run a quicken subcommand in the current directory, its output to logfile."""
+    cmd = [executable, *args]
+    xia2_logger.debug(f"Running {shlex.join(cmd)}")
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise RuntimeError(
+            f"Unable to run quicken ({executable}): set quicken.executable"
+        ) from None
+    with open(logfile, "w") as f:
+        f.write(f"{shlex.join(cmd)}\n{result.stdout}{result.stderr}")
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"{shlex.join(cmd)} failed (exit code {result.returncode}):\n"
+            + result.stderr.strip()[-2000:]
+        )
+
+
+def quicken_find_spots(params: SpotfindingParams) -> flex.reflection_table:
+    """Spotfinding on imported.expt with quicken, as dials.find_spots would."""
+    args = [
+        "find_spots",
+        "imported.expt",
+        "output.reflections=strong.refl",
+        "output.shoeboxes=True",
+    ]
+    if params.phil:
+        args.append(os.fspath(params.phil))
+    args += [
+        f"spotfinder.mp.nproc={params.nproc}",
+        f"spotfinder.filter.min_spot_size={params.min_spot_size}",
+        f"spotfinder.filter.max_spot_size={params.max_spot_size}",
+    ]
+    if params.d_min:
+        args.append(f"spotfinder.filter.d_min={params.d_min}")
+    if params.d_max:
+        args.append(f"spotfinder.filter.d_max={params.d_max}")
+    if Path("strong.refl").is_file():
+        os.remove("strong.refl")
+    run_quicken(params.quicken, args, "quicken.find_spots.log")
+    if not Path("strong.refl").is_file():
+        return flex.reflection_table()
+    return flex.reflection_table.from_file("strong.refl")
+
+
+def quicken_index(
+    params: IndexingParams,
+) -> tuple[ExperimentList, flex.reflection_table, dict]:
+    """Indexing with quicken: the experiments, reflections and per-image summary
+    that dials.command_line.ssx_index.index returns."""
+    expt, refl, summary = (
+        "quicken_indexed.expt",
+        "quicken_indexed.refl",
+        "quicken_index_summary.json",
+    )
+    args = [
+        "index",
+        "imported.expt",
+        "strong.refl",
+        f"output.experiments={expt}",
+        f"output.reflections={refl}",
+        f"output.summary={summary}",
+    ]
+    if params.phil:
+        args.append(os.fspath(params.phil))
+    args += [f"nproc={params.nproc}", f"min_spots={params.min_spots}"]
+    if params.unit_cell:
+        uc = ",".join(str(i) for i in params.unit_cell.parameters())
+        args.append(f"indexing.known_symmetry.unit_cell={uc}")
+    if params.space_group:
+        args.append(f"indexing.known_symmetry.space_group={params.space_group}")
+    if params.max_lattices > 1:
+        args.append(
+            f"indexing.multiple_lattice_search.max_lattices={params.max_lattices}"
+        )
+    if params.output_nuggets_dir:
+        xia2_logger.warning("output.nuggets is not supported by quicken: ignored")
+    for name in (expt, refl, summary):
+        if Path(name).is_file():
+            os.remove(name)
+    run_quicken(params.quicken, args, "quicken.index.log")
+    experiments = (
+        load.experiment_list(expt, check_format=False)
+        if Path(expt).is_file()
+        else ExperimentList()
+    )
+    reflections = (
+        flex.reflection_table.from_file(refl)
+        if Path(refl).is_file()
+        else flex.reflection_table()
+    )
+    with open(summary) as f:
+        summary_data = {int(k): v for k, v in json.load(f).items()}
+    return experiments, reflections, summary_data
 
 
 def ssx_find_spots(
@@ -208,7 +315,12 @@ def ssx_find_spots(
             + f"{diff_phil.as_str()}"
         )
         # Do spot-finding
-        reflections = flex.reflection_table.from_observations(imported_expts, params)
+        if spotfinding_params.backend == "quicken":
+            reflections = quicken_find_spots(spotfinding_params)
+        else:
+            reflections = flex.reflection_table.from_observations(
+                imported_expts, params
+            )
         if not reflections:
             out_ = "No spots found"
             dials_logger.info(out_)
@@ -349,9 +461,14 @@ def ssx_index(
             )
 
             # Do the indexing
-            indexed_experiments, indexed_reflections, summary_data = index(
-                imported_expts, strong_refl, params
-            )
+            if indexing_params.backend == "quicken":
+                indexed_experiments, indexed_reflections, summary_data = quicken_index(
+                    indexing_params
+                )
+            else:
+                indexed_experiments, indexed_reflections, summary_data = index(
+                    imported_expts, strong_refl, params
+                )
             n_images = reduce(
                 lambda a, v: a + (v[0]["n_indexed"] > 0), summary_data.values(), 0
             )
