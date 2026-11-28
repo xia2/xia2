@@ -6,7 +6,7 @@ import subprocess
 import iotbx.phil
 import pytest
 from dials.array_family import flex
-from dxtbx.model import ExperimentList
+from dxtbx.model import Crystal, ExperimentList
 
 from xia2.Modules.SSX import data_integration_programs as dip
 from xia2.Modules.SSX.xia2_ssx import full_phil_str
@@ -83,3 +83,39 @@ def test_quicken_missing(tmp_path, monkeypatch):
     )
     with pytest.raises(RuntimeError, match="quicken.executable"):
         dip.quicken_find_spots(params)
+
+
+def test_quicken_integrate_arguments(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(dip.subprocess, "run", fake_run)
+    p = _params(
+        "integration.backend=quicken d_min=1.8 multiprocessing.nproc=4 "
+        "integration.ellipsoid.rlp_mosaicity=simple1"
+    )
+    params = dip.IntegrationParams.from_phil(p)
+    assert (params.backend, params.quicken) == ("quicken", "quicken")
+    cryst = Crystal((51, 0, 0), (0, 51, 0), (0, 0, 51), space_group_symbol="I23")
+    assert dip.quicken_integrate(params, cryst) == []
+    cmd = calls[0]
+    assert cmd[:5] == [
+        "quicken",
+        "integrate",
+        "indexed.expt",
+        "indexed.refl",
+        "quicken_integrate_defaults.phil",
+    ]
+    assert "nproc=4" in cmd
+    assert "profile.ellipsoid.rlp_mosaicity.model=simple1" in cmd
+    assert "prediction.d_min=1.8" in cmd
+    # A cubic cell has 1 free parameter: max(1 + 3 + 1, 1 + 1) = 5.
+    defaults = (tmp_path / "quicken_integrate_defaults.phil").read_text().split()
+    assert defaults == [
+        "output.batch_size=1000",
+        "profile.ellipsoid.refinement.min_n_reflections=5",
+    ]
