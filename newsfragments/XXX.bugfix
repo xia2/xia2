@@ -1,0 +1,1 @@
+``xia2.ssx_reduce`` now checks batch unit cells against the dataset median cell during reference reindexing. If a batch is incompatible, the error identifies its reflection file and reports the batch and dataset cells and space groups.
