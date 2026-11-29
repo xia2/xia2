@@ -5,6 +5,8 @@ import errno
 import json
 import logging
 import os
+import shlex
+import subprocess
 from dataclasses import dataclass
 from functools import reduce
 from io import StringIO
@@ -56,6 +58,8 @@ class SpotfindingParams:
     d_max: float | None = None
     nproc: int = 1
     phil: Path | None = None
+    backend: str = "dials"
+    quicken: str = "quicken"
 
     @classmethod
     def from_phil(cls, params):
@@ -73,6 +77,8 @@ class SpotfindingParams:
             params.d_max,
             params.multiprocessing.nproc,
             spotfinding_phil,
+            backend=params.spotfinding.backend,
+            quicken=params.quicken.executable,
         )
 
 
@@ -85,6 +91,8 @@ class IndexingParams:
     nproc: int = 1
     phil: Path | None = None
     output_nuggets_dir: Path | None = None
+    backend: str = "dials"
+    quicken: str = "quicken"
 
     @classmethod
     def from_phil(cls, params):
@@ -111,6 +119,8 @@ class IndexingParams:
             params.indexing.min_spots,
             params.multiprocessing.nproc,
             indexing_phil,
+            backend=params.indexing.backend,
+            quicken=params.quicken.executable,
         )
 
 
@@ -139,6 +149,8 @@ class IntegrationParams:
     nproc: int = 1
     phil: Path | None = None
     output_nuggets_dir: Path | None = None
+    backend: str = "dials"
+    quicken: str = "quicken"
 
     @classmethod
     def from_phil(cls, params):
@@ -156,7 +168,106 @@ class IntegrationParams:
             params.d_max,
             params.multiprocessing.nproc,
             integration_phil,
+            backend=params.integration.backend,
+            quicken=params.quicken.executable,
         )
+
+
+def run_quicken(executable: str, args: list[str], logfile: str) -> None:
+    """Run a quicken subcommand in the current directory, its output to logfile."""
+    cmd = [executable, *args]
+    xia2_logger.debug(f"Running {shlex.join(cmd)}")
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise RuntimeError(
+            f"Unable to run quicken ({executable}): set quicken.executable"
+        ) from None
+    with open(logfile, "w") as f:
+        f.write(f"{shlex.join(cmd)}\n{result.stdout}{result.stderr}")
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"{shlex.join(cmd)} failed (exit code {result.returncode}):\n"
+            + result.stderr.strip()[-2000:]
+        )
+
+
+def quicken_find_spots(params: SpotfindingParams) -> flex.reflection_table:
+    """Spotfinding on imported.expt with quicken, as dials.find_spots would."""
+    args = [
+        "find_spots",
+        "imported.expt",
+        "output.reflections=strong.refl",
+        "output.shoeboxes=True",
+    ]
+    if params.phil:
+        args.append(os.fspath(params.phil))
+    args += [
+        f"spotfinder.mp.nproc={params.nproc}",
+        f"spotfinder.filter.min_spot_size={params.min_spot_size}",
+        f"spotfinder.filter.max_spot_size={params.max_spot_size}",
+    ]
+    if params.d_min:
+        args.append(f"spotfinder.filter.d_min={params.d_min}")
+    if params.d_max:
+        args.append(f"spotfinder.filter.d_max={params.d_max}")
+    if Path("strong.refl").is_file():
+        os.remove("strong.refl")
+    run_quicken(params.quicken, args, "quicken.find_spots.log")
+    if not Path("strong.refl").is_file():
+        return flex.reflection_table()
+    return flex.reflection_table.from_file("strong.refl")
+
+
+def quicken_index(
+    params: IndexingParams,
+) -> tuple[ExperimentList, flex.reflection_table, dict]:
+    """Indexing with quicken: the experiments, reflections and per-image summary
+    that dials.command_line.ssx_index.index returns."""
+    expt, refl, summary = (
+        "quicken_indexed.expt",
+        "quicken_indexed.refl",
+        "quicken_index_summary.json",
+    )
+    args = [
+        "index",
+        "imported.expt",
+        "strong.refl",
+        f"output.experiments={expt}",
+        f"output.reflections={refl}",
+        f"output.summary={summary}",
+    ]
+    if params.phil:
+        args.append(os.fspath(params.phil))
+    args += [f"nproc={params.nproc}", f"min_spots={params.min_spots}"]
+    if params.unit_cell:
+        uc = ",".join(str(i) for i in params.unit_cell.parameters())
+        args.append(f"indexing.known_symmetry.unit_cell={uc}")
+    if params.space_group:
+        args.append(f"indexing.known_symmetry.space_group={params.space_group}")
+    if params.max_lattices > 1:
+        args.append(
+            f"indexing.multiple_lattice_search.max_lattices={params.max_lattices}"
+        )
+    if params.output_nuggets_dir:
+        xia2_logger.warning("output.nuggets is not supported by quicken: ignored")
+    for name in (expt, refl, summary):
+        if Path(name).is_file():
+            os.remove(name)
+    run_quicken(params.quicken, args, "quicken.index.log")
+    experiments = (
+        load.experiment_list(expt, check_format=False)
+        if Path(expt).is_file()
+        else ExperimentList()
+    )
+    reflections = (
+        flex.reflection_table.from_file(refl)
+        if Path(refl).is_file()
+        else flex.reflection_table()
+    )
+    with open(summary) as f:
+        summary_data = {int(k): v for k, v in json.load(f).items()}
+    return experiments, reflections, summary_data
 
 
 def ssx_find_spots(
@@ -208,7 +319,12 @@ def ssx_find_spots(
             + f"{diff_phil.as_str()}"
         )
         # Do spot-finding
-        reflections = flex.reflection_table.from_observations(imported_expts, params)
+        if spotfinding_params.backend == "quicken":
+            reflections = quicken_find_spots(spotfinding_params)
+        else:
+            reflections = flex.reflection_table.from_observations(
+                imported_expts, params
+            )
         if not reflections:
             out_ = "No spots found"
             dials_logger.info(out_)
@@ -349,9 +465,14 @@ def ssx_index(
             )
 
             # Do the indexing
-            indexed_experiments, indexed_reflections, summary_data = index(
-                imported_expts, strong_refl, params
-            )
+            if indexing_params.backend == "quicken":
+                indexed_experiments, indexed_reflections, summary_data = quicken_index(
+                    indexing_params
+                )
+            else:
+                indexed_experiments, indexed_reflections, summary_data = index(
+                    imported_expts, strong_refl, params
+                )
             n_images = reduce(
                 lambda a, v: a + (v[0]["n_indexed"] > 0), summary_data.values(), 0
             )
@@ -469,6 +590,72 @@ def run_refinement(
     xia2_logger.info(stream.getvalue())
 
 
+def ellipsoid_min_n_reflections(indexed_crystal, rlp_mosaicity: str) -> int:
+    """The fewest reflections the ellipsoid integrator refines against: it refines
+    the cell and orientation, then the mosaicity, so at least n_params + 1."""
+    n_uc_params = CrystalUnitCellParameterisation(indexed_crystal).num_free()
+    n_orientation_params = 3
+    n_mosaicity_params = {
+        "simple1": 1,
+        "simple6": 6,
+        "simple1angular1": 2,
+        "simple1angular3": 4,
+        "simple6angular1": 7,
+    }[rlp_mosaicity]
+    # for angular 4, min_n_reflections will range from 5 (cubic SG) to 10 (P1)
+    return max(n_uc_params + n_orientation_params + 1, n_mosaicity_params + 1)
+
+
+def quicken_integrate(
+    integration_params: IntegrationParams, indexed_crystal
+) -> list[tuple[int, ExperimentList, flex.reflection_table]]:
+    """Integration of indexed.expt/indexed.refl with quicken: the number,
+    integrated experiments and reflections of each output batch that has any."""
+    for name in Path(".").glob("integrated_*.*"):
+        if name.suffix in (".expt", ".refl"):
+            name.unlink()
+    # The defaults xia2 sets go first, so the user's phil file overrides them.
+    defaults = ["output.batch_size=1000"]
+    if integration_params.algorithm == "ellipsoid":
+        n = ellipsoid_min_n_reflections(
+            indexed_crystal, integration_params.rlp_mosaicity
+        )
+        defaults.append(f"profile.ellipsoid.refinement.min_n_reflections={n}")
+    Path("quicken_integrate_defaults.phil").write_text("\n".join(defaults) + "\n")
+    args = [
+        "integrate",
+        "indexed.expt",
+        "indexed.refl",
+        "quicken_integrate_defaults.phil",
+    ]
+    if integration_params.phil:
+        args.append(os.fspath(integration_params.phil))
+    args += [
+        f"nproc={integration_params.nproc}",
+        f"algorithm={integration_params.algorithm}",
+    ]
+    if integration_params.algorithm == "ellipsoid":
+        args.append(
+            f"profile.ellipsoid.rlp_mosaicity.model={integration_params.rlp_mosaicity}"
+        )
+    if integration_params.d_min:
+        args.append(f"prediction.d_min={integration_params.d_min}")
+    if integration_params.d_max:
+        args.append(f"prediction.d_max={integration_params.d_max}")
+    if integration_params.output_nuggets_dir:
+        xia2_logger.warning("output.nuggets is not supported with quicken integration")
+    run_quicken(integration_params.quicken, args, "quicken.integrate.log")
+
+    def batch(path: Path) -> int:
+        return int(path.stem.split("_")[1])
+
+    results = []
+    for refl in sorted(Path(".").glob("integrated_*.refl"), key=batch):
+        expts = load.experiment_list(refl.with_suffix(".expt"), check_format=False)
+        results.append((batch(refl), expts, flex.reflection_table.from_file(refl)))
+    return results
+
+
 def ssx_integrate(
     working_directory: Path, integration_params: IntegrationParams
 ) -> dict:
@@ -516,23 +703,9 @@ def ssx_integrate(
                 output.batch_size=1000
             """
             if integration_params.algorithm == "ellipsoid":
-                n_uc_params = CrystalUnitCellParameterisation(
-                    indexed_expts[0].crystal
-                ).num_free()
-                n_orientation_params = 3
-                n_mosaicity_params = {
-                    "simple1": 1,
-                    "simple6": 6,
-                    "simple1angular1": 2,
-                    "simple1angular3": 4,
-                    "simple6angular1": 7,
-                }[integration_params.rlp_mosaicity]
-                min_n_reflections = max(
-                    n_uc_params + n_orientation_params + 1, n_mosaicity_params + 1
+                min_n_reflections = ellipsoid_min_n_reflections(
+                    indexed_expts[0].crystal, integration_params.rlp_mosaicity
                 )
-                # ellipsoid does refinement of uc+orientation, then mosaicity,
-                # so ensure min_n_reflections >= n_params + 1.
-                # for angular 4, min_n_reflections will range from 5 (cubic SG) to 10 (P1)
                 extra_defaults += f"""
                 profile.ellipsoid.refinement.min_n_reflections={min_n_reflections}
                 """
@@ -582,33 +755,49 @@ def ssx_integrate(
             # out in the case of processing on multiple nodes, as adding to
             # the FileHandler won't work here.
             integrated_crystal_symmetries = []
-            for i, (int_expt, int_refl, aggregator) in enumerate(
-                run_integration(indexed_refl, indexed_expts, params)
-            ):
-                reflections_filename = f"integrated_{i + 1}.refl"
-                experiments_filename = f"integrated_{i + 1}.expt"
+            aggregator = None
+            if integration_params.backend == "quicken":
+                # quicken writes integrated_N.{expt,refl} itself.
+                batches = (
+                    (n, e, r, None)
+                    for n, e, r in quicken_integrate(
+                        integration_params, indexed_expts[0].crystal
+                    )
+                )
+            else:
+                batches = (
+                    (n, e, r, a)
+                    for n, (e, r, a) in enumerate(
+                        run_integration(indexed_refl, indexed_expts, params), start=1
+                    )
+                )
+            for n_batch, int_expt, int_refl, aggregator in batches:
+                reflections_filename = f"integrated_{n_batch}.refl"
+                experiments_filename = f"integrated_{n_batch}.expt"
                 n_refl += int_refl.size()
                 if int_refl:
-                    dials_logger.info(
-                        f"Saving {int_refl.size()} reflections to {reflections_filename}"
-                    )
-                    int_refl.as_file(reflections_filename)
+                    if aggregator is not None:
+                        dials_logger.info(
+                            f"Saving {int_refl.size()} reflections to {reflections_filename}"
+                        )
+                        int_refl.as_file(reflections_filename)
                     n_cryst += len(int_expt)
-                    dials_logger.info(
-                        f"Saving the experiments to {experiments_filename}"
-                    )
-                    int_expt.as_file(experiments_filename)
+                    if aggregator is not None:
+                        dials_logger.info(
+                            f"Saving the experiments to {experiments_filename}"
+                        )
+                        int_expt.as_file(experiments_filename)
                     summary_for_xia2["DataFiles"]["tags"].append(
-                        f"integrated_{i + 1} {working_directory.name}"
+                        f"integrated_{n_batch} {working_directory.name}"
                     )
                     summary_for_xia2["DataFiles"]["filenames"].append(
-                        working_directory / f"integrated_{i + 1}.refl"
+                        working_directory / f"integrated_{n_batch}.refl"
                     )
                     summary_for_xia2["DataFiles"]["tags"].append(
-                        f"integrated_{i + 1} {working_directory.name}"
+                        f"integrated_{n_batch} {working_directory.name}"
                     )
                     summary_for_xia2["DataFiles"]["filenames"].append(
-                        working_directory / f"integrated_{i + 1}.expt"
+                        working_directory / f"integrated_{n_batch}.expt"
                     )
                     integrated_crystal_symmetries.extend(
                         [
@@ -622,7 +811,7 @@ def ssx_integrate(
             xia2_logger.info(f"{n_refl} reflections integrated from {n_cryst} crystals")
 
             # Report on clustering, and generate html report and json output
-            plots = {}
+            plots: dict = {}
             if integrated_crystal_symmetries:
                 cluster_plots, large_clusters = report_on_crystal_clusters(
                     integrated_crystal_symmetries,
@@ -631,7 +820,8 @@ def ssx_integrate(
             else:
                 cluster_plots, large_clusters = ({}, {})
             if integrated_crystal_symmetries:
-                plots = aggregator.make_plots()
+                # quicken records no per-image integration statistics.
+                plots = aggregator.make_plots() if aggregator is not None else {}
                 plots.update(cluster_plots)
                 generate_integration_html_report(plots, "dials.ssx_integrate.html")
                 with open("dials.ssx_integrate.json", "w") as outfile:
