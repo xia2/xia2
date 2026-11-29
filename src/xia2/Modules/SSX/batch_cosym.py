@@ -47,6 +47,7 @@ from dxtbx.serialize import load
 from xia2.Modules.SSX.data_reduction_definitions import FilePair
 
 logger = logging.getLogger("dials")
+xia2_logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -316,6 +317,24 @@ class BatchCosym(Subject):
             symmetry.append(ExperimentList([expts[0]]))
             best_cells.append(batch_cell)
             wavelengths.append(np.mean([e.beam.get_wavelength() for e in expts]))
+
+        batch_lengths = [cell.parameters()[:3] for cell in best_cells]
+        for axis, lengths in zip("abc", zip(*batch_lengths)):
+            lengths_by_batch = list(zip(lengths, (job.refl.name for job in self._jobs)))
+            shortest, shortest_batch = min(lengths_by_batch)
+            longest, longest_batch = max(lengths_by_batch)
+            if longest > shortest * 1.01:
+                xia2_logger.warning(
+                    "Batch median cell length %s spans %.4f Å (%s) to %.4f Å (%s), "
+                    "a %.2f%% increase from the minimum (over 1%%).",
+                    axis,
+                    shortest,
+                    shortest_batch,
+                    longest,
+                    longest_batch,
+                    100 * (longest / shortest - 1),
+                )
+
         test_miller_set = None
         for norm in self._map(
             _normalised_intensities, self._jobs, symmetry, best_cells, wavelengths
