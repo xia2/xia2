@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from cctbx import sgtbx, uctbx
+from cctbx import crystal, sgtbx, uctbx
 from dials.algorithms.scaling.scaling_library import (
     determine_best_unit_cell,
     scaled_data_as_miller_array,
@@ -286,15 +286,42 @@ class BatchCosym(Subject):
     def _reindex_against_reference(self, reference) -> None:
         """Find the operator to the reference's setting, and apply it to the
         experiments and (when the tables are written) to the indices."""
+        # Use every crystal in the post-cosym setting, including crystals from
+        # large batches in proportion to their number.
+        dataset_cell = determine_best_unit_cell(
+            [expt for expts in self.input_experiments for expt in expts]
+        )
+        dataset_symmetry = crystal.symmetry(
+            unit_cell=dataset_cell,
+            space_group=self.input_experiments[0][0].crystal.get_space_group(),
+            assert_is_compatible_unit_cell=False,
+        )
         symmetry, best_cells, wavelengths = [], [], []
-        for expts in self.input_experiments:
+        for job, expts in zip(self._jobs, self.input_experiments):
+            batch_cell = determine_best_unit_cell(expts)
+            batch_symmetry = crystal.symmetry(
+                unit_cell=batch_cell,
+                space_group=expts[0].crystal.get_space_group(),
+                assert_is_compatible_unit_cell=False,
+            )
+            if not dataset_symmetry.is_similar_symmetry(batch_symmetry):
+                raise ValueError(
+                    f"Cannot reindex against the reference: batch {job.refl.name} "
+                    f"has cell {batch_cell!s} and space group "
+                    f"{batch_symmetry.space_group_info()}, incompatible with the "
+                    f"dataset median cell {dataset_cell!s} and space group "
+                    f"{dataset_symmetry.space_group_info()} "
+                    "(cell tolerances: 1% in lengths and 1 degree in angles)."
+                )
             symmetry.append(ExperimentList([expts[0]]))
-            best_cells.append(determine_best_unit_cell(expts))
+            best_cells.append(batch_cell)
             wavelengths.append(np.mean([e.beam.get_wavelength() for e in expts]))
         test_miller_set = None
         for norm in self._map(
             _normalised_intensities, self._jobs, symmetry, best_cells, wavelengths
         ):
+            # Normalise with the batch cell, then pool in the dataset symmetry.
+            norm = norm.customized_copy(unit_cell=dataset_symmetry.unit_cell())
             if not test_miller_set:
                 test_miller_set = norm
             else:
