@@ -252,6 +252,210 @@ def test_quicken_scale_failure_is_reported(tmp_path, monkeypatch):
         )
 
 
+def _cosym_params(**overrides):
+    """A ReductionParams configured for the quicken cosym backend."""
+    kwargs = {
+        "nproc": 4,
+        "cosym_backend": "quicken",
+        "quicken": "quicken",
+    }
+    kwargs.update(overrides)
+    # as in the reduction pipeline, a space_group_info, not a space_group
+    return ReductionParams(sgtbx.space_group_info("I 2 3"), **kwargs)
+
+
+def test_quicken_cosym_arguments(tmp_path, monkeypatch):
+    """The cosym stage calls out to the external program instead of running
+    dials.cosym in-process, passing the combined input and the relevant
+    options, and reads back the reindexed output it produces."""
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        # quicken writes the reindexed output we asked it to.
+        for key in ("output.experiments=", "output.reflections="):
+            suffix = next(a for a in cmd if a.startswith(key)).split("=", 1)[1]
+            (tmp_path / suffix).write_bytes(b"quicken output")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(dip.subprocess, "run", fake_run)
+    elist, table = _minimal_expts_and_table()
+    params = _cosym_params(d_min=1.8)
+    out_expt, out_refl = drp.quicken_cosym(
+        tmp_path, elist, table, params, "processed_0.expt", "processed_0.refl"
+    )
+    cmd = calls[0]
+    assert cmd[:4] == ["quicken", "cosym", "input.expt", "input.refl"]
+    assert "output.experiments=processed_0.expt" in cmd
+    assert "output.reflections=processed_0.refl" in cmd
+    assert "nproc=4" in cmd
+    assert "d_min=1.8" in cmd
+    assert "space_group=I 2 3" in cmd
+    assert "partiality_threshold=0.25" in cmd
+    assert "lattice_symmetry_max_delta=0.5" in cmd
+    # the combined input was written and the output is what quicken made
+    assert (tmp_path / "input.expt").is_file()
+    assert (tmp_path / "input.refl").is_file()
+    assert out_expt == tmp_path / "processed_0.expt"
+    assert out_refl == tmp_path / "processed_0.refl"
+    assert (tmp_path / "quicken.cosym.log").is_file()
+
+
+def test_quicken_cosym_with_reference_and_phil(tmp_path, monkeypatch):
+    """Reindexing against a reference passes the reference and its model, and
+    the user-supplied cosym phil is passed to quicken as a file argument."""
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        for key in ("output.experiments=", "output.reflections="):
+            suffix = next(a for a in cmd if a.startswith(key)).split("=", 1)[1]
+            (tmp_path / suffix).write_bytes(b"quicken output")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(dip.subprocess, "run", fake_run)
+    elist, table = _minimal_expts_and_table()
+    cosym_phil = tmp_path / "cosym.phil"
+    cosym_phil.write_text("cc_weights=None\n")
+    params = _cosym_params(reference=tmp_path / "model.mtz", cosym_phil=cosym_phil)
+    drp.quicken_cosym(
+        tmp_path,
+        elist,
+        table,
+        params,
+        "reindexed.expt",
+        "reindexed.refl",
+        space_group="P 2 3",
+        reference=params.reference,
+    )
+    cmd = calls[0]
+    assert "space_group=P 2 3" in cmd
+    assert f"reference={params.reference}" in cmd
+    assert "reference_model.k_sol=0.35" in cmd
+    assert "reference_model.b_sol=46.0" in cmd
+    assert cmd[-1] == str(cosym_phil)
+
+
+def test_quicken_cosym_missing_output(tmp_path, monkeypatch):
+    """If quicken does not write the expected output, an error is raised."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        dip.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, "", ""),
+    )
+    elist, table = _minimal_expts_and_table()
+    with pytest.raises(RuntimeError, match="did not produce expected output"):
+        drp.quicken_cosym(
+            tmp_path,
+            elist,
+            table,
+            _cosym_params(),
+            "processed_0.expt",
+            "processed_0.refl",
+        )
+
+
+def test_quicken_cosym_failure_is_reported(tmp_path, monkeypatch):
+    """A non-zero exit from the external program is reported."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        dip.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 1, "", "ERROR bad input"),
+    )
+    elist, table = _minimal_expts_and_table()
+    with pytest.raises(RuntimeError, match="bad input"):
+        drp.quicken_cosym(
+            tmp_path,
+            elist,
+            table,
+            _cosym_params(),
+            "processed_0.expt",
+            "processed_0.refl",
+        )
+
+
+def _write_batch(tmp_path, index) -> drp.ProcessingBatch:
+    """A ProcessingBatch with a single filepair of minimal expt/refl files,
+    with the experiment identifier matching the batch (as in the pipeline,
+    where each batch has unique experiment identifiers)."""
+    elist, table = _minimal_expts_and_table()
+    elist[0].identifier = str(index)
+    table["id"] = flex.int([index, index, index])
+    in_expt = tmp_path / f"in{index}.expt"
+    in_refl = tmp_path / f"in{index}.refl"
+    elist.as_file(in_expt)
+    table.as_file(in_refl)
+    batch = drp.ProcessingBatch()
+    batch.add_filepair(FilePair(in_expt, in_refl))
+    return batch
+
+
+def _fake_quicken_run(workdir, subcommand):
+    """A fake subprocess.run standing in for the quicken program: it writes
+    the output files the command asks for (a valid, empty expt and a refl)."""
+    from dxtbx.model import ExperimentList
+
+    calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        if len(cmd) < 2 or cmd[1] != subcommand:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        for key in ("output.experiments=", "output.reflections="):
+            suffix = next(a for a in cmd if a.startswith(key)).split("=", 1)[1]
+            out = workdir / suffix
+            if key == "output.experiments=":
+                ExperimentList().as_file(str(out))
+            else:
+                out.write_bytes(b"quicken output")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    return fake_run, calls
+
+
+def test_individual_cosym_uses_quicken(tmp_path, monkeypatch):
+    """With the quicken cosym backend, individual_cosym delegates the
+    per-batch symmetry analysis to the external program, using unique input
+    names per batch as the batches are processed in parallel."""
+    workdir = tmp_path / "reindex"
+    workdir.mkdir()
+    batch = _write_batch(tmp_path, 0)
+    fake_run, calls = _fake_quicken_run(workdir, "cosym")
+    monkeypatch.setattr(dip.subprocess, "run", fake_run)
+    result = drp.individual_cosym(workdir, batch, 0, _cosym_params())
+    assert result.exptfile == workdir / "processed_0.expt"
+    assert result.reflfile == workdir / "processed_0.refl"
+    assert (workdir / "quicken.cosym.0.log").is_file()
+    assert result.htmlfile is None and result.jsonfile is None
+    cmd = next(c for c in calls if len(c) > 1 and c[1] == "cosym")
+    assert cmd[:4] == ["quicken", "cosym", "input.0.expt", "input.0.refl"]
+    assert "output.experiments=processed_0.expt" in cmd
+    assert "output.reflections=processed_0.refl" in cmd
+
+
+def test_cosym_reindex_uses_quicken(tmp_path, monkeypatch):
+    """The joint reindexing of the scaled batches also delegates to the
+    external program, with all batches in a single call."""
+    workdir = tmp_path / "reindex"
+    workdir.mkdir()
+    batches = [_write_batch(tmp_path, i) for i in range(2)]
+    fake_run, calls = _fake_quicken_run(workdir, "cosym")
+    monkeypatch.setattr(dip.subprocess, "run", fake_run)
+    result = drp.cosym_reindex(workdir, batches, reduction_params=_cosym_params())
+    assert len(result) == 1
+    assert result[0].filepairs[0].expt == workdir / "reindexed.expt"
+    assert result[0].filepairs[0].refl == workdir / "reindexed.refl"
+    assert (workdir / "quicken.cosym_reindex.log").is_file()
+    cmd = next(c for c in calls if len(c) > 1 and c[1] == "cosym")
+    assert cmd[:4] == ["quicken", "cosym", "input.expt", "input.refl"]
+    assert "output.experiments=reindexed.expt" in cmd
+    assert "output.reflections=reindexed.refl" in cmd
+
+
 def test_scale_on_batches_uses_quicken(tmp_path, monkeypatch):
     """With scaling.backend=quicken, the full scaling call delegates to the
     external program rather than scaling in-process."""

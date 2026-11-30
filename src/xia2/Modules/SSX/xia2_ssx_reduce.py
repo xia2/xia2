@@ -164,6 +164,12 @@ filtering {
             "be useful for debugging or further analysis."
 }
 symmetry {
+  backend = *dials quicken
+    .type = choice
+    .help = "The symmetry analysis program: DIALS (dials.cosym, run in-process),"
+            "or quicken (run as a separate program, quicken.executable) for"
+            "comparison."
+    .expert_level = 3
   space_group = None
     .type = space_group
     .expert_level = 2
@@ -204,8 +210,8 @@ quicken {
   executable = quicken
     .type = str
     .help = "The quicken program, for spotfinding.backend=quicken,"
-            "indexing.backend=quicken, integration.backend=quicken or"
-            "scaling.backend=quicken."
+            "indexing.backend=quicken, integration.backend=quicken,"
+            "symmetry.backend=quicken or scaling.backend=quicken."
     .expert_level = 3
 }
 """

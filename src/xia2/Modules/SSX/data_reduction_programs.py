@@ -1035,6 +1035,73 @@ def combined_files_for_batch(
     return expts, table
 
 
+def quicken_cosym(
+    working_directory: Path,
+    expts: ExperimentList,
+    table: flex.reflection_table,
+    reduction_params: ReductionParams,
+    out_expt: str,
+    out_refl: str,
+    d_min: float | None = None,
+    max_delta: float | None = None,
+    partiality_threshold: float | None = None,
+    space_group: str | None = None,
+    reference: Path | None = None,
+    in_expt: str = "input.expt",
+    in_refl: str = "input.refl",
+    logfile: str = "quicken.cosym.log",
+) -> tuple[Path, Path]:
+    """Run cosym by calling out to the external quicken program, instead of
+    running dials.cosym in-process. The combined input is written to
+    in_expt/in_refl in working_directory (which must be the current directory)
+    and quicken is asked to write the reindexed output to out_expt/out_refl.
+    Returns the paths of the output files that quicken produced. If cosym is
+    run in parallel, the input files should be named uniquely per job to avoid
+    clashes. d_min/max_delta/partiality_threshold/space_group, when not given,
+    come from reduction_params."""
+    if space_group is None:
+        space_group = reduction_params.space_group
+    if d_min is None:
+        d_min = reduction_params.d_min
+    if partiality_threshold is None:
+        partiality_threshold = reduction_params.partiality_threshold
+    if max_delta is None:
+        max_delta = reduction_params.lattice_symmetry_max_delta
+    expts.as_file(in_expt)
+    table.as_file(in_refl)
+    args = [
+        "cosym",
+        in_expt,
+        in_refl,
+        f"output.experiments={out_expt}",
+        f"output.reflections={out_refl}",
+        f"nproc={reduction_params.nproc}",
+    ]
+    if space_group:
+        args.append(f"space_group={space_group}")
+    if d_min:
+        args.append(f"d_min={d_min}")
+    if partiality_threshold is not None:
+        args.append(f"partiality_threshold={partiality_threshold}")
+    if max_delta is not None:
+        args.append(f"lattice_symmetry_max_delta={max_delta}")
+    if reference is not None:
+        args.append(f"reference={reference}")
+        args.append(f"reference_model.k_sol={reduction_params.reference_ksol}")
+        args.append(f"reference_model.b_sol={reduction_params.reference_bsol}")
+    if reduction_params.cosym_phil:
+        args.append(os.fspath(reduction_params.cosym_phil))
+    run_quicken(reduction_params.quicken, args, logfile)
+    expt_out = working_directory / out_expt
+    refl_out = working_directory / out_refl
+    if not (expt_out.is_file() and refl_out.is_file()):
+        raise RuntimeError(
+            f"quicken cosym did not produce expected output files"
+            f" {out_expt} and {out_refl}"
+        )
+    return expt_out, refl_out
+
+
 def individual_cosym(
     working_directory: Path,
     batch: ProcessingBatch,
@@ -1063,6 +1130,35 @@ def individual_cosym(
             reduction_params.remove_filtered_reflections,
             reduction_params.partiality_threshold,
         )
+        if reduction_params.cosym_backend == "quicken":
+            out_expt, out_refl = f"processed_{index}.expt", f"processed_{index}.refl"
+            dials_logger.info(
+                f"Running cosym with external program: {reduction_params.quicken} cosym"
+            )
+            out_expt_path, out_refl_path = quicken_cosym(
+                working_directory,
+                expts,
+                table,
+                reduction_params,
+                out_expt,
+                out_refl,
+                # The batches are processed in parallel, in the same directory:
+                # use unique input names per batch to avoid clashes.
+                in_expt=f"input.{index}.expt",
+                in_refl=f"input.{index}.refl",
+                logfile=f"quicken.cosym.{index}.log",
+            )
+            n_crystals = len(load.experiment_list(out_expt_path, check_format=False))
+            xia2_logger.info(
+                f"Consistently indexed {n_crystals} crystals in data reduction batch {index + 1}"
+            )
+            return ProgramResult(
+                out_expt_path,
+                out_refl_path,
+                working_directory / logfile,
+                None,
+                None,
+            )
 
         tables = table.split_by_experiment_id()
         # now run cosym
@@ -1154,6 +1250,7 @@ def cosym_reindex(
     reference=None,
     reference_ksol=0.35,
     reference_bsol=46.0,
+    reduction_params: ReductionParams | None = None,
 ) -> list[ProcessingBatch]:
     Citations.cite("dials.cosym")
     from dials.command_line.cosym import phil_scope as cosym_scope
@@ -1167,6 +1264,43 @@ def cosym_reindex(
         for filepair in batch.filepairs:
             expts.append(load.experiment_list(filepair.expt, check_format=False))
             refls.append(flex.reflection_table.from_file(filepair.refl))
+    if reduction_params is not None and reduction_params.cosym_backend == "quicken":
+        all_expts = ExperimentList([])
+        for expt_list in expts:
+            _wrap_extend_expts(all_expts, expt_list)
+        if len(refls) > 1:
+            all_table = flex.reflection_table.concat(refls)
+            all_table.reset_ids()
+        else:
+            all_table = refls[0]
+        out_expt, out_refl = "reindexed.expt", "reindexed.refl"
+        quicken_log = "quicken.cosym_reindex.log"
+        with (
+            run_in_directory(working_directory),
+            log_to_file(logfile),
+            record_step("cosym_reindex"),
+        ):
+            xia2_logger.info(
+                f"Running cosym with external program: {reduction_params.quicken} cosym"
+            )
+            out_expt_path, out_refl_path = quicken_cosym(
+                working_directory,
+                all_expts,
+                all_table,
+                reduction_params,
+                out_expt,
+                out_refl,
+                d_min=d_min,
+                max_delta=max_delta,
+                partiality_threshold=partiality_threshold,
+                space_group=str(expts[0][0].crystal.get_space_group().info()),
+                reference=reference,
+                logfile=quicken_log,
+            )
+        FileHandler.record_log_file(logfile.rstrip(".log"), working_directory / logfile)
+        outbatch = ProcessingBatch()
+        outbatch.add_filepair(FilePair(out_expt_path, out_refl_path))
+        return [outbatch]
     params.space_group = expts[0][0].crystal.get_space_group().info()
     params.lattice_symmetry_max_delta = max_delta
     params.partiality_threshold = partiality_threshold
@@ -1251,9 +1385,10 @@ def parallel_cosym(
                     FileHandler.record_log_file(
                         result.logfile.name.rstrip(".log"), result.logfile
                     )
-                    FileHandler.record_html_file(
-                        result.htmlfile.name.rstrip(".html"), result.htmlfile
-                    )
+                    if result.htmlfile:  # not produced when using quicken
+                        FileHandler.record_html_file(
+                            result.htmlfile.name.rstrip(".html"), result.htmlfile
+                        )
 
     sys.stdout = sys.__stdout__  # restore printing
     return reindexed_results
