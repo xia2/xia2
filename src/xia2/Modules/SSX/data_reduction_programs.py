@@ -41,6 +41,7 @@ from xia2.Driver.timing import record_step
 from xia2.Handlers.Citations import Citations
 from xia2.Handlers.Files import FileHandler
 from xia2.Modules.SSX.batch_cosym import BatchCosym
+from xia2.Modules.SSX.data_integration_programs import run_quicken
 from xia2.Modules.SSX.data_reduction_definitions import FilePair, ReductionParams
 from xia2.Modules.SSX.reporting import condensed_unit_cell_info
 from xia2.Modules.SSX.util import log_to_file, run_in_directory
@@ -621,6 +622,64 @@ class ProgramResult:
     resolutionlimit: float | None = None
 
 
+def quicken_scale(
+    working_directory: Path,
+    expts: ExperimentList,
+    tables: list[flex.reflection_table],
+    reduction_params: ReductionParams,
+    out_expt: str,
+    out_refl: str,
+    reference: Path | None = None,
+    in_expt: str = "input.expt",
+    in_refl: str = "input.refl",
+    logfile: str = "quicken.scale.log",
+) -> tuple[Path, Path]:
+    """Scale by calling out to the external quicken program, instead of running
+    dials.scale in-process. The combined input is written to in_expt/in_refl in
+    working_directory (which must be the current directory) and quicken is asked
+    to write the scaled output to out_expt/out_refl. Returns the paths of the
+    scaled output files that quicken produced. If scaling is run in parallel,
+    the input files should be named uniquely per job to avoid clashes."""
+    if len(tables) > 1:
+        table = flex.reflection_table.concat(tables)
+        table.reset_ids()
+    else:
+        table = tables[0]
+    expts.as_file(in_expt)
+    table.as_file(in_refl)
+    args = [
+        "scale",
+        in_expt,
+        in_refl,
+        f"output.experiments={out_expt}",
+        f"output.reflections={out_refl}",
+        f"nproc={reduction_params.nproc}",
+    ]
+    if reduction_params.anomalous:
+        args.append("anomalous=True")
+    if reduction_params.d_min:
+        args.append(f"d_min={reduction_params.d_min}")
+    if reduction_params.d_max:
+        args.append(f"d_max={reduction_params.d_max}")
+    if reduction_params.partiality_threshold:
+        args.append(f"partiality_threshold={reduction_params.partiality_threshold}")
+    if reference is not None:
+        args.append(f"reference={reference}")
+        args.append(f"reference_model.k_sol={reduction_params.reference_ksol}")
+        args.append(f"reference_model.b_sol={reduction_params.reference_bsol}")
+    if reduction_params.scaling_phil:
+        args.append(os.fspath(reduction_params.scaling_phil))
+    run_quicken(reduction_params.quicken, args, logfile)
+    expt_out = working_directory / out_expt
+    refl_out = working_directory / out_refl
+    if not (expt_out.is_file() and refl_out.is_file()):
+        raise RuntimeError(
+            f"quicken scale did not produce expected output files"
+            f" {out_expt} and {out_refl}"
+        )
+    return expt_out, refl_out
+
+
 def scale_against_reference(
     working_directory: Path,
     batch: ProcessingBatch,
@@ -638,6 +697,31 @@ def scale_against_reference(
             reduction_params.remove_filtered_reflections,
             reduction_params.partiality_threshold,
         )
+        if reduction_params.scaling_backend == "quicken":
+            out_expt, out_refl = f"{name}.expt", f"{name}.refl"
+            dials_logger.info(
+                f"Scaling with external program: {reduction_params.quicken} scale"
+            )
+            out_expt_path, out_refl_path = quicken_scale(
+                working_directory,
+                expts,
+                [table],
+                reduction_params,
+                out_expt,
+                out_refl,
+                reference=reduction_params.reference,
+                # The batches may be scaled in parallel, in the same directory.
+                in_expt=f"input.{name}.expt",
+                in_refl=f"input.{name}.refl",
+                logfile=f"quicken.scale.{name}.log",
+            )
+            return ProgramResult(
+                out_expt_path,
+                out_refl_path,
+                working_directory / logfile,
+                None,
+                None,
+            )
         params, diff_phil = _extract_scaling_params_for_scale_against_reference(
             reduction_params, name
         )
@@ -781,6 +865,39 @@ def scale_on_batches(
                 all_expts.extend(expts)
                 tables.append(table)
         expts = all_expts
+        if reduction_params.scaling_backend == "quicken":
+            if name:
+                # Named, e.g. scaling in parallel batches: unique input names
+                # as the jobs all run in the same directory.
+                out_expt, out_refl = f"scaled.{name}.expt", f"scaled.{name}.refl"
+                in_expt, in_refl = f"input.{name}.expt", f"input.{name}.refl"
+                quicken_log = f"quicken.scale.{name}.log"
+            else:
+                out_expt, out_refl = "scaled.expt", "scaled.refl"
+                in_expt, in_refl = "input.expt", "input.refl"
+                quicken_log = "quicken.scale.log"
+            dials_logger.info(
+                f"Scaling with external program: {reduction_params.quicken} scale"
+            )
+            out_expt_path, out_refl_path = quicken_scale(
+                working_directory,
+                expts,
+                tables,
+                reduction_params,
+                out_expt,
+                out_refl,
+                in_expt=in_expt,
+                in_refl=in_refl,
+                logfile=quicken_log,
+            )
+            return ProgramResult(
+                out_expt_path,
+                out_refl_path,
+                working_directory / logfile,
+                None,
+                None,
+                None,
+            )
         params, diff_phil = _extract_scaling_params(reduction_params, final_scale)
         dials_logger.info(
             "The following parameters have been modified:\n"

@@ -5,10 +5,13 @@ import subprocess
 
 import iotbx.phil
 import pytest
+from cctbx import sgtbx
 from dials.array_family import flex
-from dxtbx.model import Crystal, ExperimentList
+from dxtbx.model import Beam, Crystal, Experiment, ExperimentList, Scan
 
 from xia2.Modules.SSX import data_integration_programs as dip
+from xia2.Modules.SSX import data_reduction_programs as drp
+from xia2.Modules.SSX.data_reduction_definitions import FilePair, ReductionParams
 from xia2.Modules.SSX.xia2_ssx import full_phil_str
 
 phil_scope = iotbx.phil.parse(full_phil_str)
@@ -119,3 +122,167 @@ def test_quicken_integrate_arguments(tmp_path, monkeypatch):
         "output.batch_size=1000",
         "profile.ellipsoid.refinement.min_n_reflections=5",
     ]
+
+
+def _minimal_expts_and_table():
+    """A one-experiment experiment list and a small reflection table, enough to
+    be written to and read back from .expt/.refl files."""
+    crystal = Crystal((51, 0, 0), (0, 51, 0), (0, 0, 51), space_group_symbol="P1")
+    scan = Scan(image_range=[0, 90], oscillation=[0.0, 1.0])
+    beam = Beam(s0=(0.0, 0.0, 1.01))
+    elist = ExperimentList()
+    elist.append(Experiment(identifier="0", beam=beam, scan=scan, crystal=crystal))
+    table = flex.reflection_table()
+    table.resize(3)
+    table["id"] = flex.int([0, 0, 0])
+    table["miller_index"] = flex.miller_index([(1, 0, 0), (0, 1, 0), (0, 0, 1)])
+    return elist, table
+
+
+def _quicken_params(**overrides):
+    """A ReductionParams configured for the quicken scaling backend."""
+    kwargs = {
+        "nproc": 4,
+        "scaling_backend": "quicken",
+        "quicken": "quicken",
+    }
+    kwargs.update(overrides)
+    return ReductionParams(sgtbx.space_group_info("P1").group(), **kwargs)
+
+
+def test_quicken_scale_arguments(tmp_path, monkeypatch):
+    """The scaling stage calls out to the external program instead of scaling
+    in-process, passing the combined input and the relevant options, and reads
+    back the scaled output it produces."""
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        # quicken writes the scaled output we asked it to.
+        for key in ("output.experiments=", "output.reflections="):
+            suffix = next(a for a in cmd if a.startswith(key)).split("=", 1)[1]
+            (tmp_path / suffix).write_bytes(b"quicken output")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(dip.subprocess, "run", fake_run)
+    elist, table = _minimal_expts_and_table()
+    params = _quicken_params(d_min=1.8, anomalous=True)
+    out_expt, out_refl = drp.quicken_scale(
+        tmp_path, elist, [table], params, "scaled.expt", "scaled.refl"
+    )
+    cmd = calls[0]
+    assert cmd[:4] == ["quicken", "scale", "input.expt", "input.refl"]
+    assert "output.experiments=scaled.expt" in cmd
+    assert "output.reflections=scaled.refl" in cmd
+    assert "nproc=4" in cmd
+    assert "d_min=1.8" in cmd
+    assert "anomalous=True" in cmd
+    assert "partiality_threshold=0.25" in cmd
+    # the combined input was written and the scaled output is what quicken made
+    assert (tmp_path / "input.expt").is_file()
+    assert (tmp_path / "input.refl").is_file()
+    assert out_expt == tmp_path / "scaled.expt"
+    assert out_refl == tmp_path / "scaled.refl"
+    assert (tmp_path / "quicken.scale.log").is_file()
+
+
+def test_quicken_scale_with_reference(tmp_path, monkeypatch):
+    """Scaling against a reference passes the reference and its model."""
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        out_expt = next(
+            a.split("=", 1)[1] for a in cmd if a.startswith("output.experiments=")
+        )
+        out_refl = next(
+            a.split("=", 1)[1] for a in cmd if a.startswith("output.reflections=")
+        )
+        (tmp_path / out_expt).write_bytes(b"quicken output")
+        (tmp_path / out_refl).write_bytes(b"quicken output")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(dip.subprocess, "run", fake_run)
+    elist, table = _minimal_expts_and_table()
+    params = _quicken_params(reference=tmp_path / "model.mtz")
+    drp.quicken_scale(
+        tmp_path,
+        elist,
+        [table],
+        params,
+        "batch.expt",
+        "batch.refl",
+        reference=params.reference,
+    )
+    cmd = calls[0]
+    assert f"reference={params.reference}" in cmd
+    assert "reference_model.k_sol=0.35" in cmd
+    assert "reference_model.b_sol=46.0" in cmd
+
+
+def test_quicken_scale_missing_output(tmp_path, monkeypatch):
+    """If quicken does not write the expected output, an error is raised."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        dip.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, "", ""),
+    )
+    elist, table = _minimal_expts_and_table()
+    with pytest.raises(RuntimeError, match="did not produce expected output"):
+        drp.quicken_scale(
+            tmp_path, elist, [table], _quicken_params(), "scaled.expt", "scaled.refl"
+        )
+
+
+def test_quicken_scale_failure_is_reported(tmp_path, monkeypatch):
+    """A non-zero exit from the external program is reported."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        dip.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 1, "", "ERROR bad input"),
+    )
+    elist, table = _minimal_expts_and_table()
+    with pytest.raises(RuntimeError, match="bad input"):
+        drp.quicken_scale(
+            tmp_path, elist, [table], _quicken_params(), "scaled.expt", "scaled.refl"
+        )
+
+
+def test_scale_on_batches_uses_quicken(tmp_path, monkeypatch):
+    """With scaling.backend=quicken, the full scaling call delegates to the
+    external program rather than scaling in-process."""
+    workdir = tmp_path / "scale"
+    workdir.mkdir()
+    elist, table = _minimal_expts_and_table()
+    in_expt = tmp_path / "in.expt"
+    in_refl = tmp_path / "in.refl"
+    elist.as_file(in_expt)
+    table.as_file(in_refl)
+    batch = drp.ProcessingBatch()
+    batch.add_filepair(FilePair(in_expt, in_refl))
+
+    calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        if len(cmd) < 2 or cmd[1] != "scale":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        for key in ("output.experiments=", "output.reflections="):
+            suffix = next(a for a in cmd if a.startswith(key)).split("=", 1)[1]
+            (workdir / suffix).write_bytes(b"quicken output")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(dip.subprocess, "run", fake_run)
+    result = drp.scale_on_batches(workdir, [batch], _quicken_params())
+    assert result.exptfile == workdir / "scaled.expt"
+    assert result.reflfile == workdir / "scaled.refl"
+    assert (workdir / "scaled.expt").is_file()
+    assert (workdir / "scaled.refl").is_file()
+    assert (workdir / "quicken.scale.log").is_file()
+    # other subprocess calls (e.g. dials_version) may have happened; find quicken
+    cmd = next(c for c in calls if len(c) > 1 and c[1] == "scale")
+    assert cmd[:4] == ["quicken", "scale", "input.expt", "input.refl"]

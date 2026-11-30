@@ -180,6 +180,11 @@ symmetry {
     .expert_level = 3
 }
 scaling {
+  backend = *dials quicken
+    .type = choice
+    .help = "The scaler: DIALS (dials.scale, run in-process), or quicken (run as a"
+            "separate program, quicken.executable) for comparison."
+    .expert_level = 3
   anomalous = False
     .type = bool
     .help = "If True, keep anomalous pairs separate during scaling."
@@ -193,6 +198,14 @@ scaling {
     .help = "Phil options file to use for dials.scale. "
             "Parameters defined in the xia2.ssx phil scope will take precedent"
             "over identical options defined in the phil file."
+    .expert_level = 3
+}
+quicken {
+  executable = quicken
+    .type = str
+    .help = "The quicken program, for spotfinding.backend=quicken,"
+            "indexing.backend=quicken, integration.backend=quicken or"
+            "scaling.backend=quicken."
     .expert_level = 3
 }
 """

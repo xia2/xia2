@@ -73,3 +73,30 @@ def test_repeated_series_repeat_names(phil_str, expected_names):
 def test_invalid_series_repeat(phil_str):
     with pytest.raises(ValueError):
         _reduction_params(phil_str)
+
+
+def test_scaling_backend_defaults():
+    """Scaling defaults to the in-process DIALS scaler."""
+    reduction_params = _reduction_params("")
+    assert reduction_params.scaling_backend == "dials"
+    assert reduction_params.quicken == "quicken"
+
+
+@pytest.mark.parametrize(
+    ("phil_str", "expected_backend", "expected_quicken"),
+    [
+        ("scaling.backend=quicken", "quicken", "quicken"),
+        (
+            "scaling.backend=quicken\nquicken.executable=/opt/quicken",
+            "quicken",
+            "/opt/quicken",
+        ),
+        ("scaling.backend=dials", "dials", "quicken"),
+    ],
+)
+def test_scaling_backend(phil_str, expected_backend, expected_quicken):
+    """The scaling stage can be delegated to the external quicken program, whose
+    executable is set by quicken.executable."""
+    reduction_params = _reduction_params(phil_str)
+    assert reduction_params.scaling_backend == expected_backend
+    assert reduction_params.quicken == expected_quicken

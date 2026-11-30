@@ -532,6 +532,149 @@ def test_ssx_reduce(dials_data, tmp_path, pdb_model, idx_ambiguity):
     check_data_reduction_files_on_scaled_only(tmp_path / "reduce", reference=pdb_model)
 
 
+_FAKE_QUICKEN = (
+    """#!/usr/bin/env python3
+"""
+    + '''"""A stand-in for the quicken program, for testing: it implements the
+``quicken scale`` subcommand by running the DIALS ScalingAlgorithm in-process
+on the given input, translating the quicken-style options into dials.scale
+options, and writing the scaled output to the requested paths."""
+import sys
+
+# quicken option -> dials.scale phil option
+_TRANSLATIONS = {
+    "d_min": "cut_data.d_min",
+    "d_max": "cut_data.d_max",
+    "reference": "scaling_options.reference",
+    "reference_model.k_sol": "scaling_options.reference_model.k_sol",
+    "reference_model.b_sol": "scaling_options.reference_model.b_sol",
+}
+
+# the same scaling setup xia2 uses when it scales in-process
+_DEFAULTS = """
+model=KB
+scaling_options.full_matrix=False
+scaling_options.nproc=8
+weighting.error_model.reset_error_model=True
+scaling_options.outlier_rejection=simple
+scaling_options.outlier_zmax=4.0
+reflection_selection.intensity_choice=sum
+reflection_selection.method=intensity_ranges
+reflection_selection.Isigma_range=2.0,0.0
+output.additional_stats=True
+"""
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] != "scale":
+        print(f"quicken: expected 'scale' subcommand, got {args}", file=sys.stderr)
+        return 1
+    in_expt, in_refl = args[1], args[2]
+    out_expt = out_refl = None
+    phil_lines = []
+    for opt in args[3:]:
+        if "=" not in opt:
+            # a user-provided phil file
+            with open(opt) as f:
+                phil_lines.append(f.read())
+            continue
+        key, _, value = opt.partition("=")
+        if key == "output.experiments":
+            out_expt = value
+        elif key == "output.reflections":
+            out_refl = value
+        elif key == "nproc":
+            # dials only uses this to partition the data into blocks for
+            # the scale calculation, and on very small datasets the fitted
+            # scale factors depend on the number of blocks. Use the fixed
+            # value from _DEFAULTS, the one xia2 uses for in-process
+            # scaling.
+            pass
+        elif key == "partiality_threshold":
+            phil_lines.append(f"reflection_selection.min_partiality={value}")
+            phil_lines.append(f"cut_data.partiality_cutoff={value}")
+        else:
+            phil_lines.append(f"{_TRANSLATIONS.get(key, key)}={value}")
+    if not (out_expt and out_refl):
+        print("quicken scale: missing output.experiments/output.reflections",
+              file=sys.stderr)
+        return 1
+
+    import iotbx.phil
+    from dials.algorithms.scaling.algorithm import ScalingAlgorithm
+    from dials.array_family import flex
+    from dials.command_line.scale import phil_scope
+    from dxtbx.serialize import load
+
+    working = phil_scope.fetch(
+        iotbx.phil.parse(_DEFAULTS + "\\n" + "\\n".join(phil_lines))
+    ).extract()
+    expts = load.experiment_list(in_expt, check_format=False)
+    tables = [flex.reflection_table.from_file(in_refl)]
+    scaler = ScalingAlgorithm(working, expts, tables)
+    scaler.run()
+    scaled_expts, scaled_table = scaler.finish()
+    scaled_expts.as_file(out_expt)
+    scaled_table.as_file(out_refl)
+    print(f"quicken: scaled {in_refl} -> {out_refl}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+)
+
+
+def test_ssx_reduce_with_quicken_scaling(dials_data, tmp_path):
+    """The scaling stage can be delegated to an external program: with
+    scaling.backend=quicken, xia2.ssx_reduce calls out to the quicken program
+    (here a stand-in that does real in-process DIALS scaling) instead of
+    scaling in-process. The small batch size means the reindexing step scales
+    the batches in parallel, each via a separate quicken call."""
+    ssx = dials_data("cunir_serial_processed")
+    quicken = tmp_path / "quicken"
+    quicken.write_text(_FAKE_QUICKEN)
+    quicken.chmod(0o755)
+    with open(tmp_path / "cosym.phil", "w") as f:
+        f.write("d_min=1.8\ncc_weights=None\nweights=None\n")
+    with open(tmp_path / "scaling.phil", "w") as f:
+        f.write("reflection_selection.Isigma_range=3.0,0.0")
+    args = [
+        shutil.which("xia2.ssx_reduce"),
+        f"directory={ssx}",
+        "batch_size=2",
+        "symmetry.phil=cosym.phil",
+        "scaling.phil=scaling.phil",
+        "scaling.backend=quicken",
+        f"quicken.executable={quicken}",
+    ]
+    result = subprocess.run(args, cwd=tmp_path, capture_output=True)
+    assert not result.returncode, result.stderr
+    assert not result.stderr
+    check_data_reduction_files(tmp_path, reindex=True)
+    # the scaling stage was done by the external program, not in-process:
+    # the batches, scaled in parallel in the reindex step, and the final scale
+    reindex_wd = tmp_path / "data_reduction" / "reindex"
+    assert sorted(p.name for p in reindex_wd.glob("quicken.scale.batch*.log")) == [
+        "quicken.scale.batch1.log",
+        "quicken.scale.batch2.log",
+    ]
+    for b in [1, 2]:
+        log = (reindex_wd / f"quicken.scale.batch{b}.log").read_text()
+        assert f"{quicken} scale input.batch{b}.expt input.batch{b}.refl" in log
+        # the user-supplied scaling phil is passed to quicken as a file argument
+        assert str(tmp_path / "scaling.phil") in log
+    quicken_log = tmp_path / "data_reduction" / "scale" / "quicken.scale.log"
+    assert quicken_log.is_file()
+    log = quicken_log.read_text()
+    assert f"{quicken} scale input.expt input.refl" in log
+    assert "output.experiments=scaled.expt" in log
+    assert "output.reflections=scaled.refl" in log
+    assert str(tmp_path / "scaling.phil") in log
+
+
 @pytest.mark.xfail(
     os.name == "nt",
     reason="Failures due to translated paths; see https://github.com/cctbx/dxtbx/issues/613",
