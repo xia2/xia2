@@ -149,9 +149,13 @@ def run_dials_find_spots(working_dir: pathlib.Path, params) -> pathlib.Path | No
     params.find_spots.output.shoeboxes = True
     reflections = working_dir / params.find_spots.output.reflections
     # dials.find_spots does not write a file if no spots are found, so remove any
-    # output from a previous run to avoid analysing or reporting stale data
-    reflections.unlink(missing_ok=True)
-    (working_dir / params.countrate.output.json).unlink(missing_ok=True)
+    # output from a previous run to avoid analysing stale data
+    if reflections.exists():
+        logger.warning(
+            f"Removing existing {reflections} before running dials.find_spots, "
+            "to avoid analysing spots from a previous run"
+        )
+        reflections.unlink()
 
     find_spots_cmd = [
         "dials.find_spots",
