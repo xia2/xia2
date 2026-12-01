@@ -73,3 +73,9 @@ def test_repeated_series_repeat_names(phil_str, expected_names):
 def test_invalid_series_repeat(phil_str):
     with pytest.raises(ValueError):
         _reduction_params(phil_str)
+
+
+def test_log_timestamp():
+    """log_timestamp= enables the RFC3339 timestamp prefix in the DIALS log files."""
+    assert _reduction_params("").log_timestamp is False
+    assert _reduction_params("log_timestamp=True").log_timestamp is True

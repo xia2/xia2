@@ -77,6 +77,7 @@ class ReductionParams:
     remove_filtered_reflections: bool = True
     deltacchalf: bool = False
     stdcutoff: float = 4.0
+    log_timestamp: bool = False
 
     @classmethod
     def from_phil(cls, params: iotbx.phil.scope_extract):
@@ -164,4 +165,5 @@ class ReductionParams:
             params.filtering.remove_filtered_reflections,
             deltacchalf,
             params.filtering.stdcutoff,
+            params.log_timestamp,
         )

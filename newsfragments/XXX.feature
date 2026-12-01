@@ -1,0 +1,1 @@
+``xia2.ssx_reduce`` (and the ``xia2.ssx`` reduction stage) gains the ``log_timestamp=`` option, which prepends lines in the DIALS log files (dials.scale.log, dials.merge.log/dials.merge_full.log, dials.cosym_reindex.log) with the RFC3339 timestamp (local time, with UTC offset) of when they were logged, e.g. 2026-12-01T09:03:39+02:00.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import logging
+import os
 import re
 import shutil
 from pathlib import Path
@@ -213,6 +214,12 @@ class BaseDataReduction:
     ):
         self._main_directory: Path = main_directory
         self._reduction_params: ReductionParams = reduction_params
+
+        # Prepend lines in the DIALS log files with the RFC3339 timestamp
+        # of when they were logged. The environment variable is checked by
+        # the DIALS log formatter and is inherited by the worker processes.
+        if reduction_params.log_timestamp:
+            os.environ["DIALS_LOG_TIMESTAMP"] = "1"
 
         self._data_reduction_wd: Path = self._main_directory / "data_reduction"
         self._filter_wd = self._data_reduction_wd / "prefilter"

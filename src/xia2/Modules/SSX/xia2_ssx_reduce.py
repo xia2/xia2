@@ -98,6 +98,14 @@ reference = None
           "Can be a model pdb/cif file or a cif/mtz data file contaning"
           "intensity information."
   .expert_level = 1
+log_timestamp = False
+  .type = bool
+  .help = "Prepend lines in the DIALS log files (dials.scale.log,"
+          "dials.merge.log/dials.merge_full.log, dials.cosym_reindex.log) with"
+          "the RFC3339 timestamp of when they were logged, e.g."
+          "2026-12-01T09:03:39+02:00. Equivalent to setting the"
+          "DIALS_LOG_TIMESTAMP environment variable."
+  .expert_level = 1
 partiality_threshold = 0.25
   .type = float
   .help = "Filter out reflections below this partiality in data reduction."
