@@ -138,8 +138,10 @@ def record_merge_files(
                     float(full_limit_match.group(1)) if full_limit_match else ""
                 )
                 old_mtzname = mergeresult.merge_file.name
-                new_mtzname = old_mtzname.rstrip(".mtz") + "_full.mtz"
-                new_logname = mergeresult.logfile.name.rstrip(".log") + "_full.log"
+                new_mtzname = old_mtzname.removesuffix(".mtz") + "_full.mtz"
+                new_logname = (
+                    mergeresult.logfile.name.removesuffix(".log") + "_full.log"
+                )
                 shutil.move(mergeresult.merge_file, merge_wds[name] / new_mtzname)
                 shutil.move(mergeresult.logfile, merge_wds[name] / new_logname)
                 FileHandler.record_data_file(merge_wds[name] / new_mtzname)
@@ -147,13 +149,17 @@ def record_merge_files(
                     new_logname[:-4], merge_wds[name] / new_logname
                 )
                 if mergeresult.jsonfile:
-                    new_json = mergeresult.jsonfile.name.rstrip(".json") + "_full.json"
+                    new_json = (
+                        mergeresult.jsonfile.name.removesuffix(".json") + "_full.json"
+                    )
                     shutil.move(mergeresult.jsonfile, merge_wds[name] / new_json)
                     FileHandler.record_more_log_file(
                         new_json[:-5], merge_wds[name] / new_json
                     )
                 if mergeresult.htmlfile:
-                    new_html = mergeresult.htmlfile.name.rstrip(".html") + "_full.html"
+                    new_html = (
+                        mergeresult.htmlfile.name.removesuffix(".html") + "_full.html"
+                    )
                     shutil.move(mergeresult.htmlfile, merge_wds[name] / new_html)
                     FileHandler.record_html_file(
                         new_html[:-5], merge_wds[name] / new_html
@@ -164,17 +170,19 @@ def record_merge_files(
     if not recorded:
         FileHandler.record_data_file(mergeresult.merge_file)
         FileHandler.record_log_file(
-            mergeresult.logfile.name.rstrip(".log"), mergeresult.logfile
+            mergeresult.logfile.name.removesuffix(".log"), mergeresult.logfile
         )
         if mergeresult.jsonfile:
             FileHandler.record_more_log_file(
-                mergeresult.jsonfile.name.rstrip(".json"), mergeresult.jsonfile
+                mergeresult.jsonfile.name.removesuffix(".json"), mergeresult.jsonfile
             )
         if mergeresult.htmlfile:
             FileHandler.record_html_file(
-                mergeresult.htmlfile.name.rstrip(".html"), mergeresult.htmlfile
+                mergeresult.htmlfile.name.removesuffix(".html"), mergeresult.htmlfile
             )
-        res_limits = mergeresult.table_1_stats.split("\n")[1]
+        stats_lines = mergeresult.table_1_stats.split("\n")
+        # table_1_stats can be empty e.g. if merging statistics could not be calculated
+        res_limits = stats_lines[1] if len(stats_lines) > 1 else ""
         match = re.search(r"High resolution limit\s+(\d+(?:\.\d+)?)", res_limits)
         full_limit = ""
         if match:
@@ -239,21 +247,33 @@ class BaseDataReduction:
         self._parsed_grouping = None
         if self._reduction_params.grouping or self._reduction_params.dose_series_repeat:
             if self._reduction_params.dose_series_repeat:
+                option = (
+                    "series_repeat"
+                    if self._reduction_params.series_repeat_names
+                    else "dose_series_repeat"
+                )
+                metadata_name = (
+                    "series_point"
+                    if self._reduction_params.series_repeat_names
+                    else "dose_point"
+                )
                 expts = []
                 for fp in self._integrated_data + self._files_to_merge:
                     expts.append(load.experiment_list(fp.expt, check_format=False))
                 try:
                     self._parsed_grouping = dose_series_repeat_to_groupings(
-                        expts, self._reduction_params.dose_series_repeat
+                        expts,
+                        self._reduction_params.dose_series_repeat,
+                        metadata_name,
                     )
                 except Exception as e:
                     xia2_logger.warning(
-                        "Unable to automatically deduce groupings from input data and dose_series_repeat option."
+                        f"Unable to automatically deduce groupings from input data and {option} option."
                         + f"\nSpecific exception encountered: {e}"
                     )
                 else:
                     xia2_logger.info(
-                        f"Assigning dose groups using: image_no modulo {self._reduction_params.dose_series_repeat} = dose_point"
+                        f"Assigning {metadata_name} groups using: image-index modulo {self._reduction_params.dose_series_repeat} = {metadata_name}"
                     )
             if not self._parsed_grouping and self._reduction_params.grouping:
                 try:
@@ -412,11 +432,18 @@ class BaseDataReduction:
                     grouping="merge_by",
                 )
                 if self._reduction_params.dose_series_repeat:
-                    # Not essential, but nicer to be named dose rather than generic 'group'
-                    for name in list(groups_for_merge.keys()):
-                        groups_for_merge[name.replace("group", "dose")] = (
-                            groups_for_merge.pop(name)
+                    names = self._reduction_params.series_repeat_names
+                    if names and len(names) != len(groups_for_merge):
+                        xia2_logger.warning(
+                            f"{len(names)} names given with series_repeat, but the data"
+                            + f" was split into {len(groups_for_merge)} groups."
+                            + " Using default group names."
                         )
+                        names = None
+                    if not names:
+                        # Not essential, but nicer to be named dose rather than generic 'group'
+                        names = [n.replace("group", "dose") for n in groups_for_merge]
+                    groups_for_merge = dict(zip(names, groups_for_merge.values()))
 
                 # move the data into subdirs
                 for g, flist in groups_for_merge.items():
@@ -452,8 +479,13 @@ class BaseDataReduction:
                     )
                 )
                 if self._reduction_params.dose_series_repeat:
+                    metadata_name = (
+                        "series_point"
+                        if self._reduction_params.series_repeat_names
+                        else "dose_point"
+                    )
                     xia2_logger.info(
-                        f"Dose groups assigned using formula: image_no modulo {self._reduction_params.dose_series_repeat} = dose_point"
+                        f"Groups assigned using formula: image-index modulo {self._reduction_params.dose_series_repeat} = {metadata_name}"
                     )
 
         if not merge_input:  # i.e. no "merge_by" in parsed_grouping
