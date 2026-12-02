@@ -471,6 +471,62 @@ class LawlessParams:
 
 
 @dataclass
+class LambdaNormParams:
+    wavelength_range: tuple[float, float] | None = None
+    reference_wavelength: float | None = None
+    gpr_bins: int | None = None
+    phil: pathlib.Path | None = None
+
+
+@dataclass
+class DialsScaleParams:
+    resolution: float | None = None
+    anomalous: bool = False
+    decay_correction: bool = False
+    absorption_correction: bool = False
+    panel_correction: bool = False
+    phil: pathlib.Path | None = None
+
+
+@dataclass
+class ScalingParams:
+    program: str = "dials"
+    lambda_norm: LambdaNormParams = field(default_factory=LambdaNormParams)
+    dials_scale: DialsScaleParams = field(default_factory=DialsScaleParams)
+    lawless: LawlessParams = field(default_factory=LawlessParams)
+
+    @classmethod
+    def from_phil(cls, params: iotbx.phil.scope_extract) -> ScalingParams:
+        scaling = params.scaling
+        if scaling.lorentz and scaling.program != "lawless":
+            raise ValueError(
+                "scaling.lorentz=True is a lawless keyword, and dials.scale has"
+                " no Lorentz correction. Leave it to integration, or set"
+                " scaling.program=lawless."
+            )
+        norm = scaling.lambda_norm
+        dials_scale = scaling.dials_scale
+        return cls(
+            scaling.program,
+            LambdaNormParams(
+                tuple(norm.wavelength_range) if norm.wavelength_range else None,
+                norm.reference_wavelength,
+                norm.gpr_bins,
+                _resolved_file(norm.phil),
+            ),
+            DialsScaleParams(
+                dials_scale.resolution,
+                dials_scale.anomalous,
+                dials_scale.decay_correction,
+                dials_scale.absorption_correction,
+                dials_scale.panel_correction,
+                _resolved_file(dials_scale.phil),
+            ),
+            LawlessParams.from_phil(params),
+        )
+
+
+@dataclass
 class ConsistencyParams:
     reference_dataset: pathlib.Path | None = None
     nproc: int = 1
@@ -502,7 +558,7 @@ class LaueTOFSetup:
     refinement_params: RefinementParams
     integration_params: IntegrationParams
     export_params: ExportParams
-    lawless_params: LawlessParams
+    scaling_params: ScalingParams
     consistency_params: ConsistencyParams
     options: AlgorithmParams
 
@@ -546,9 +602,21 @@ def _log_setup(setup: LaueTOFSetup) -> None:
             "No vanadium_run given: the intensities will not be normalised by the"
             " incident spectrum."
         )
+    scaling = setup.scaling_params
+    if integration.lorentz:
+        xia2_logger.info(
+            "The Lorentz correction, sin^2(theta), is applied during integration,"
+            " per pixel"
+        )
+    elif scaling.lawless.lorentz:
+        xia2_logger.info("The Lorentz correction, sin^2(theta), is applied by lawless")
     xia2_logger.info(
-        "The Lorentz correction, sin^2(theta), is applied "
-        + ("during integration, per pixel" if integration.lorentz else "by lawless")
+        "Scaling with "
+        + (
+            "dials.lambda_norm then dials.scale"
+            if scaling.program == "dials"
+            else "lawless"
+        )
     )
     if integration.mask == "both":
         xia2_logger.info(
@@ -593,7 +661,7 @@ def setup_from_phil(params: iotbx.phil.scope_extract) -> LaueTOFSetup:
         refinement_params=RefinementParams.from_phil(params),
         integration_params=IntegrationParams.from_phil(params, file_input),
         export_params=ExportParams.from_phil(params),
-        lawless_params=LawlessParams.from_phil(params),
+        scaling_params=ScalingParams.from_phil(params),
         consistency_params=ConsistencyParams.from_phil(params),
         options=AlgorithmParams.from_phil(params),
     )

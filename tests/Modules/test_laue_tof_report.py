@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import pathlib
 
 from xia2.Modules.Laue_TOF.laue_tof_report import (
+    lambda_norm_plot,
     lawless_tables,
     loggraph_tables,
     normalisation_plot,
@@ -157,3 +159,15 @@ def test_lawless_tables(tmp_path: pathlib.Path):
     ]
     assert tables[0]["row_header"] and not tables[1]["row_header"]
     assert lawless_tables(tmp_path / "missing.log") == []
+
+
+def test_lambda_norm_plot(tmp_path: pathlib.Path):
+    data = {
+        "curve": {"lambda": [2.0, 3.0, 4.0], "w": [0.5, 1.0, 1.1], "sigma": [0.1] * 3},
+        "training": {"lambda": [2.5, 3.5], "w": [0.7, 1.05], "sigma": [0.02] * 2},
+    }
+    path = tmp_path / "lambda_norm.json"
+    path.write_text(json.dumps(data))
+    plot = lambda_norm_plot(path)
+    assert plot["data"][1]["y"] == [0.5, 1.0, 1.1]
+    assert lambda_norm_plot(tmp_path / "missing.json") is None

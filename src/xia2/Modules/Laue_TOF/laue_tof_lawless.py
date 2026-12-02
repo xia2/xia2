@@ -1,14 +1,9 @@
 """
-Wavelength normalisation, scaling and merging with LAWLESS.
+Wavelength normalisation, scaling and merging with LAWLESS (scaling.program=lawless).
 
-dials.scale and dials.merge are monochromatic: they have no per-observation
-wavelength and no incident-spectrum model, so a Laue dataset cannot be scaled
-with them. lawless, the Laue branch of aimless, fits the residual wavelength
-dependence, scales and merges, reading dials.export's MTZ directly.
-
-lawless is not in CCP4 yet, so it is looked up and reported rather than assumed,
-and a run that cannot find it stops cleanly after the unmerged MTZ instead of
-failing at the end of a long job.
+lawless, the Laue branch of aimless, reads dials.export's MTZ directly. It is
+not in CCP4 yet, so a run that cannot find it stops cleanly after the unmerged
+MTZ instead of failing at the end of a long job.
 """
 
 from __future__ import annotations
@@ -84,9 +79,9 @@ def _find_program(
     for candidate in candidates:
         version = _ccp4_version(candidate)
         xia2_logger.info(
-            f"Using {what} {_version_string(version)} from {candidate}"
+            f"Using {candidate.name} {_version_string(version)} from {candidate}"
             if version
-            else f"Using {what} from {candidate}"
+            else f"Using {candidate.name} from {candidate}"
         )
         return candidate
     raise FileNotFoundError(
@@ -278,6 +273,69 @@ def run_lawless(
     return hklout
 
 
+def merge_keywords(hklin: pathlib.Path, anomalous: bool, extra: list[str]) -> list[str]:
+    """Keywords that merge already-scaled data as they are."""
+    first, last = _batch_range(hklin)
+    return [
+        "TITLE xia2.laue_tof",
+        f"RUN 1 BATCH {first} TO {last}",
+        "PROBE NEUTRON",
+        # Also SDCORRECTION NOREFINE 1 0 0 and REJECT NONE, unless given
+        "ONLYMERGE",
+        "ANOMALOUS ON" if anomalous else "ANOMALOUS OFF",
+        "OUTPUT MERGED",
+        *extra,
+    ]
+
+
+def merge_with_lawless(
+    working_directory: pathlib.Path,
+    scaled_unmerged: pathlib.Path,
+    params: LawlessParams,
+    anomalous: bool,
+    hklout_name: str = "scaled.mtz",
+) -> pathlib.Path | None:
+    """Merge dials.scale output with lawless, for the merged MTZ and its statistics."""
+    xia2_logger.notice(banner("Merging with lawless"))  # type: ignore
+    try:
+        program = _find_program(("lawless", "aimless"), params.executable, "lawless")
+    except FileNotFoundError as e:
+        xia2_logger.warning(f"{e} The scaled data stay unmerged.")
+        return None
+    working_directory = working_directory.resolve()
+    hklout = working_directory / hklout_name
+    keywords = merge_keywords(scaled_unmerged, anomalous, params.keywords)
+    for line in keywords:
+        xia2_logger.info(f"  {line}")
+    try:
+        _run(
+            program,
+            [
+                "HKLIN",
+                os.fspath(scaled_unmerged.resolve()),
+                "HKLOUT",
+                hklout_name,
+                "XMLOUT",
+                "lawless.xml",
+            ],
+            keywords,
+            working_directory,
+            working_directory / "lawless.log",
+            "lawless",
+        )
+        if not hklout.is_file():
+            raise ValueError(f"lawless did not write {hklout}")
+    except ValueError as e:
+        xia2_logger.warning(f"{e}\nThe scaled data stay unmerged.")
+        return None
+    result_files.record_data(hklout)
+    result_files.record_data(working_directory / "lawless.xml")
+    _report_lawless(
+        working_directory / "lawless.xml", working_directory / "lawless.log"
+    )
+    return hklout
+
+
 def lawless_xml(xmlout: pathlib.Path) -> ElementTree.Element | None:
     """
     The root of a lawless XML file, repaired if need be.
@@ -406,7 +464,7 @@ def _report(
         xia2_logger.warning(f"Unable to write the report: {e}")
 
 
-def scale(
+def scale_with_lawless(
     working_directory: pathlib.Path,
     unmerged_mtz: pathlib.Path,
     lawless_params: LawlessParams,
@@ -414,13 +472,8 @@ def scale(
     steps: list[str],
 ) -> pathlib.Path | None:
     """
-    Run the scaling tail, as far as the steps and the programs available allow.
-
-    A missing program is reported and the run stops here with the unmerged MTZ
-    in hand, rather than failing after everything that came before it.
+    Run lawless and the report, or stop with the unmerged MTZ if it is missing.
     """
-    if "lawless" not in steps:
-        return None
     try:
         scaled = run_lawless(
             working_directory,

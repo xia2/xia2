@@ -1,9 +1,10 @@
 # xia2.laue_tof — neutron Laue time-of-flight pipeline
 
-## Status (2026-10-09)
+## Status (2026-12-02)
 
 Runs end to end: import → find_spots → index → refine → tof_integrate → combine
-→ export → unmerged MTZ → lawless → report. What is left is tuning,
+→ cosym → export → unmerged MTZ → dials.lambda_norm → dials.scale → lawless
+`ONLYMERGE` (or lawless alone) → report. What is left is tuning,
 tests and docs, not structure.
 
 | file | what it is |
@@ -12,7 +13,8 @@ tests and docs, not structure.
 | `Modules/Laue_TOF/laue_tof_phil.py` | the phil scope |
 | `Modules/Laue_TOF/data_integration.py` | the step functions and `run_data_integration` |
 | `Modules/Laue_TOF/laue_tof_mtz.py` | finishes dials.export's unmerged MTZ + `validate_unmerged_mtz` |
-| `Modules/Laue_TOF/laue_tof_scale.py` | the lawless step |
+| `Modules/Laue_TOF/laue_tof_dials_scale.py` | the scale step, `scaling.program=dials` (default) |
+| `Modules/Laue_TOF/laue_tof_lawless.py` | the scale step, `scaling.program=lawless` |
 | `Modules/Laue_TOF/laue_tof_report.py` | the report step |
 | `Modules/Laue_TOF/util.py` | `report_timing` (copied, never imported from SSX), `result_files` |
 | `cli/laue_tof.py` | the command, registered in `setup.py` |
@@ -21,6 +23,7 @@ tests and docs, not structure.
 
 | commit | date | what |
 |---|---|---|
+| `6d4103bc` | 12-02 | scaling by `dials.lambda_norm` → `dials.scale`, merged by lawless `ONLYMERGE`; lawless alone is `scaling.program=lawless` |
 | `d92ccddf` | 11-02 | `cosym` step and `reference_dataset`: one indexing convention across exposures |
 | `efd855e9` | 10-09 | `d_min`/`d_max` redefined as a cut on integrated reflections |
 | `48e54cc5` | 10-08 | whole run processed together; `joint_indexing=False`; refine at `hierarchical`/level 1 |
@@ -49,8 +52,7 @@ tests and docs, not structure.
 5. **Re-add TOF binning** as a step that does not classify input on the pipeline's
    behalf.
 6. **Metric symmetry from `dials.refine_bravais_settings`** when no `space_group`
-   is given. lawless takes the symmetry from the MTZ, which is whatever the
-   experiments carry; nothing checks it any more.
+   is given. Scaling takes the symmetry from whatever the experiments carry; nothing checks it any more.
 7. **Rerun part of a finished run**, e.g. integration onward from its
    `refined.expt` with other settings, instead of starting from import.
    `workflow.steps` can only stop a run early: import always runs, and
@@ -82,18 +84,23 @@ spectrum (vanadium), background (empty run) and absorption.
 settings. Each exposure is a full Laue-TOF measurement (a stack of TOF bins, one
 `ImageSequence`) with the crystal still — the contrast with rotation
 crystallography. The whole run goes through the DIALS steps together, then combine
-→ unmerged MTZ (dials.export) → LAWLESS. Instruments: ISIS SXD (the only public
+→ dials.lambda_norm → dials.scale → LAWLESS merge, or unmerged MTZ (dials.export)
+→ LAWLESS.
+Instruments: ISIS SXD (the only public
 `dials_data`), MaNDi, ESS NMX.
 
-DIALS supplies the TOF toolchain; this wires it into one command. Scaling is done
-by a locally built LAWLESS 0.0.1 (the Laue branch of aimless).
+DIALS supplies the TOF toolchain, scaling included; this wires it into one command.
+A locally built LAWLESS (the Laue branch of aimless) is the alternative scaler.
 
 ## Decisions
 
-- No `dials.scale`/`dials.merge` — monochromatic only. Lawless replaces them.
+- Scaling defaults to `dials.lambda_norm` → `dials.scale`, merged by lawless
+  `ONLYMERGE`, which also gives the merging statistics: `dials.merge` cannot read
+  a `PolychromaticBeam`. `scaling.program=lawless` is the alternative.
 - Vanadium and empty runs optional but recommended; corrections skipped if absent.
-- SHELX HKLF2 of the unscaled combined data is a checkpoint; lawless's scaled MTZ
-  is the deliverable.
+- SHELX HKLF2 of the unscaled combined data is a checkpoint; the scaled MTZ is the
+  deliverable: `scaled.mtz` merged by lawless, beside `scaled_unmerged.mtz`
+  (from dials.scale, or lawless).
 - Indexing defaults come from the NMX study, not DIALS' own, and indexing is a
   **retry ladder with an acceptance test**, not one call.
 - Formats: `FormatISISSXD`, `FormatMANDI`, `FormatESSNMX`. The `*Laue` variants are
@@ -343,7 +350,7 @@ can be recorded beyond.
   wins on every statistic. `min_profile_fraction` does not catch it — 58 % passes.
   Use `method=summation` for calculated passes until the 1D profile parameters are
   tuned.
-- Cut afterwards on CC½ in lawless. Re-merging costs nothing; re-integrating costs
+- Cut afterwards on CC½ at scaling. Re-merging costs nothing; re-integrating costs
   everything.
 
 ## Integration choices
@@ -373,7 +380,8 @@ can be recorded beyond.
 ## Lorentz: exactly once
 
 Either `integration.lorentz` (default Auto: on unless the other is) or
-`scaling.lorentz` (lawless `LORENTZ`, 0.1.0+); both True is an error, and the
+`scaling.lorentz` (lawless `LORENTZ`, 0.1.0+, `program=lawless` only); both True
+is an error, and the
 `lorentz_applied` stamp catches a second application at scaling. Both take
 `sin²θ` only: `dials.tof_integrate` always gets
 `corrections.lorentz_wavelength_power=0` (DIALS branch `tof-integration-combined`;
@@ -396,7 +404,57 @@ rescale be needed, do it to the reflection table in `combine`, not the MTZ. The 
 neutral under `SDCORRECTION REFINE` (the `SdB·I` term): hCAII rejects 1043 outliers
 against 854.
 
+## Scaling tail (DIALS)
+
+The default, `scaling.program=dials`, step `scale`:
+
+```
+dials.lambda_norm <cosym output> intensity_choice=<sum|profile> output.json=lambda_norm.json
+dials.scale lambda_norm.expt lambda_norm.refl intensity_choice=<same> output.unmerged_mtz=scaled_unmerged.mtz
+lawless HKLIN scaled_unmerged.mtz HKLOUT scaled.mtz XMLOUT lawless.xml <<EOF
+RUN 1 BATCH <first> TO <last>
+PROBE NEUTRON
+ONLYMERGE
+ANOMALOUS OFF
+OUTPUT MERGED
+EOF
+```
+
+- DIALS #3319 (`dials.lambda_norm`, GP fit of `w(λ)` to leave-one-out ratios of
+  equivalents) and #3345 (`dials.scale` model `tof`: a scale per exposure, decay,
+  absorption and panel terms off by default). `dials.scale` refuses TOF data that
+  `dials.lambda_norm` has not normalised.
+- **No Lorentz in dials.scale**, so `scaling.lorentz=True` is an error unless
+  `program=lawless`, and integration applies `sin²θ`.
+- **One exposure stops after `dials.lambda_norm`**: `dials.scale` refuses a single
+  TOF run, having nothing to refine its one scale against.
+- **lawless merges**: `dials.merge` calls `beam.get_wavelength()` → "PolychromaticBeam
+  has no fixed wavelength", and `dials.scale output.merged_mtz` is refused for TOF.
+  `ONLYMERGE` implies `SDCORRECTION NOREFINE 1 0 0` and `REJECT NONE`, so lawless
+  passes dials.scale's data through: on kumar, I and SIGI sums identical,
+  `SCALEUSED` 1, all 140 830 observations kept. CCP4 aimless 0.8.2 takes the same
+  keywords and gives the same numbers, so a lawless build is not needed here.
+- **No lawless, or a failing one, is not fatal**: the run warns and ends with
+  `scaled_unmerged.mtz`, logging dials.scale's merging summary instead.
+- Statistics differ by program on the same file: kumar summation, CC½ 0.910 (lawless)
+  against 0.907 (dials.scale), but overall Rmerge 0.846 against 0.686.
+- The intensity is the one export picks (`output.intensity`, `min_profile_fraction`),
+  for both programs; `dials.scale`'s own default would be `combine`.
+- The report reads `scaled_unmerged.mtz`, draws `w(λ)` from `lambda_norm.json`
+  with dials' own `lambda_norm_plots`, and carries the lawless tables.
+  `xia2.laue_tof.log` repeats the `w(λ)` table and plot and lawless's summary.
+
+MANDI kumar (`C 1 2 1`, 21 exposures, `profile_3d_ic` calculated to 2.5 Å, profile
+intensities, same `combined.refl`); aimless and cctbx statistics, so indicative:
+
+| | obs | CC½ | Rmeas | Rpim | ⟨I/σ⟩ | CC½ > 0.3 limit |
+|---|---|---|---|---|---|---|
+| lawless, Chebyshev 6, `REJECT 4` | 36757 | 0.851 | 0.317 | 0.163 | 2.4 | 2.77 Å |
+| dials.lambda_norm + dials.scale | 36228 | 0.914 | 0.268 | 0.146 | 5.0 | 2.84 Å |
+
 ## Scaling tail (LAWLESS)
+
+`scaling.program=lawless`.
 
 Reference: `~/aimless/lawless.md`, `~/aimless/CLAUDE.md`.
 
@@ -499,7 +557,7 @@ EOF
 
 `laue_tof_report.py` produces `xia2.laue_tof-report.{html,json}` — xia2's own report
 page with one panel added, not a new kind of report. Built from
-`Report.from_unmerged_mtz` on lawless's `scaled_unmerged.mtz` and rendered in
+`Report.from_unmerged_mtz` on the scaled `scaled_unmerged.mtz` and rendered in
 process, so a Laue user gets the tables and plots they already know.
 
 The added panel holds what the standard page cannot know: the fitted `w(λ)` with its
@@ -551,7 +609,7 @@ dispatchers, and every step resolves its program with `shutil.which`.
 
 | what | where |
 |---|---|
-| DIALS (in use) | `~/dials/dials-dev` — branch `tof-integration-combined`, `69333d657`. Has #3281, `profile_1d_profilelib` (was `profile_1d_mantid`), TOF MTZ export and `corrections.lorentz_wavelength_power` |
+| DIALS (in use) | `~/dials/dials-dev` — branch `tof-profiling-all`, `816f22ae7`. Has #3281, the TOF profile library, TOF MTZ export, `corrections.lorentz_wavelength_power`, `dials.lambda_norm` (#3319) and TOF `dials.scale` (#3345) |
 | DIALS 3.30 (**do not use**) | `~/dials/dials-v3-30-0` — clean at `main`, but its built extensions come from newer source, so `profile_1d_ibix` fails a Boost.Python signature check and integration silently falls back to summation. The build the NMX study used |
 | essnmx / essreduce | `~/ess/packages/` (editable; scipp from PyPI, numpy pinned to the DIALS build's) |
 | xia2 (this fork) | editable, so `xia2.*` runs this tree and not the DIALS tree's `modules/xia2` |
@@ -582,10 +640,13 @@ extensions stop loading. An editable `dxtbx` is unnecessary when the tree's
        unit_cell=5.64,5.64,5.64,90,90,90 space_group=225 \
        vanadium_run=<…>/sxd_vanadium_run.nxs empty_run=<…>/sxd_empty_run.nxs
    ```
-   Expect the full chain to `scaled.mtz` + `LAMBDANORM`, `all_tof()` true on
+   Expect the chain to stop after `dials.lambda_norm` (one exposure; `scaled.mtz` +
+   `LAMBDANORM` with `scaling.program=lawless`), `all_tof()` true on
    `imported.expt`, and `wavelength_cal` on the integrated reflections.
 3. **MTZ**: `validate_unmerged_mtz` passes with one batch per exposure.
-4. **Lawless**: no "no wavelength column" stop; `PROBE NEUTRON` block printed;
+4. **Scaling**: `w(λ)` close to flat, vanadium normalisation having already been
+   applied; with `program=dials`, `scaled_unmerged.mtz` carries `LAMBDA`.
+   **Lawless**: no "no wavelength column" stop; `PROBE NEUTRON` block printed;
    `LAMBDANORM` close to flat, vanadium normalisation having already been applied.
 5. **Indexing defaults**: on `~/ppase_allconfigs/configN/`, the default recipe
    reproduces the study's balanced pick to within noise, and the ladder recovers a

@@ -4,14 +4,13 @@ The run report, in the format the rest of xia2 uses.
 `xia2.Modules.Report` already produces the page a crystallographer expects -
 CC1/2 and I/sigma against resolution, completeness, multiplicity, Rmerge against
 batch, second moments, the L test, the Wilson plot, the multiplicity images -
-from an unmerged MTZ with BATCH and I/SIGI. That is exactly what lawless writes,
-so the report here is that same page, rendered from the same template as
+from an unmerged MTZ with BATCH and I/SIGI, which dials.scale and lawless both
+write, so the report here is that same page, rendered from the same template as
 xia2.report and multiplex.
 
 What the standard page cannot know about is the Laue part, so one panel is added
 to it: the fitted wavelength normalisation curve, the wavelength band each
-orientation contributed, and the parameters lawless fitted. Those come from the
-LAMBDANORM file and the XML that lawless writes beside its log.
+orientation contributed, and, from lawless, the parameters it fitted.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ from jinja2 import ChoiceLoader, Environment, PackageLoader
 
 from xia2.Handlers.Streams import banner
 from xia2.Modules.Analysis import phil_scope
-from xia2.Modules.Laue_TOF.laue_tof_scale import lawless_log_sections, lawless_xml
+from xia2.Modules.Laue_TOF.laue_tof_lawless import lawless_log_sections, lawless_xml
 from xia2.Modules.Laue_TOF.util import result_files
 from xia2.Modules.Report import Report
 from xia2.XIA2Version import Version
@@ -312,7 +311,7 @@ def _resolution_stats(report: Report, params) -> tuple[list, list, dict]:
 
     headers = binned[0]
     keep = [i for i, header in enumerate(headers) if "anom" not in header]
-    # lawless normalises intensities to ~0.01, which DIALS's %.1f shows as 0.0
+    # Laue-TOF intensities are ~0.01, which DIALS's %.1f shows as 0.0
     mean_i = headers.index("Mean I")
     for row, bin_stats in zip(binned[1:], stats.bins):
         row[mean_i] = f"{bin_stats.i_mean:.3g}"
@@ -320,14 +319,28 @@ def _resolution_stats(report: Report, params) -> tuple[list, list, dict]:
     return overall, binned, plots
 
 
+def lambda_norm_plot(lambda_norm_json: pathlib.Path) -> dict | None:
+    """dials.lambda_norm's own plot of w(lambda), from its json output."""
+    from dials.algorithms.scaling.tof.lambda_norm import lambda_norm_plots
+
+    if not lambda_norm_json.is_file():
+        return None
+    return lambda_norm_plots(json.loads(lambda_norm_json.read_text()))["lambda_norm"]
+
+
 def _laue_graphs(
     scaled_unmerged_mtz: pathlib.Path,
     unmerged_mtz: pathlib.Path | None,
     lawless_directory: pathlib.Path | None,
+    lambda_norm_json: pathlib.Path | None,
 ) -> OrderedDict:
     """The Laue-specific plots, in the order they should appear."""
     graphs: OrderedDict = OrderedDict()
-    if lawless_directory:
+    if lambda_norm_json:
+        plot = lambda_norm_plot(lambda_norm_json)
+        if plot:
+            graphs["wavelength_normalisation"] = plot
+    if lawless_directory and "wavelength_normalisation" not in graphs:
         # lawless builds differ on whether the file has the .plt suffix
         for name in ("LAMBDANORM", "LAMBDANORM.plt"):
             lambdanorm = lawless_directory / name
@@ -351,6 +364,7 @@ def generate_report(
     scaled_unmerged_mtz: pathlib.Path,
     unmerged_mtz: pathlib.Path | None = None,
     lawless_directory: pathlib.Path | None = None,
+    lambda_norm_json: pathlib.Path | None = None,
     prefix: str = PREFIX,
 ) -> pathlib.Path:
     """
@@ -398,7 +412,9 @@ def generate_report(
         for key in ("cumulative_intensity_distribution", "l_test", "multiplicities")
         if key in json_data
     )
-    laue_graphs = _laue_graphs(scaled_unmerged_mtz, unmerged_mtz, lawless_directory)
+    laue_graphs = _laue_graphs(
+        scaled_unmerged_mtz, unmerged_mtz, lawless_directory, lambda_norm_json
+    )
     json_data.update(laue_graphs)
 
     laue_tables = []
@@ -445,7 +461,8 @@ def generate_report(
     result_files.record_data(html_file)
     result_files.record_data(json_file)
     xia2_logger.info(
-        f"Wrote {html_file.name}, with {len(laue_graphs)} Laue plot(s) and"
-        f" {len(log_tables)} lawless table(s) beside the standard analysis"
+        f"Wrote {html_file.name}, with {len(laue_graphs)} Laue plot(s)"
+        + (f" and {len(log_tables)} lawless table(s)" if lawless_directory else "")
+        + " beside the standard analysis"
     )
     return html_file
