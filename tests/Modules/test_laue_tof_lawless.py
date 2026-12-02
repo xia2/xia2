@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from xia2.Modules.Laue_TOF.laue_tof_scale import lawless_log_sections
+from xia2.Modules.Laue_TOF.laue_tof_lawless import lawless_log_sections
 
 # The two parts of a lawless log that go into xia2.laue_tof.log, cut down
 LAWLESS_LOG = """\

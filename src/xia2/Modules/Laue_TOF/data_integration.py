@@ -909,8 +909,8 @@ def _tof_integrate_command(
         f"bbox_tof_padding={params.bbox_tof_padding}",
         f"bbox_xy_padding={params.bbox_xy_padding}",
         f"corrections.lorentz={params.lorentz}",
-        # lambda^4 is degenerate with lawless's w(lambda), and applied per TOF
-        # slice it distorts the profile; sin^2(theta) alone is what is needed
+        # lambda^4 is degenerate with the w(lambda) normalisation, and applied
+        # per TOF slice it distorts the profile; sin^2(theta) alone is needed
         "corrections.lorentz_wavelength_power=0",
         f"mp.nproc={params.nproc}",
         f"output.experiments=integrated_{tag}.expt",
@@ -1459,7 +1459,7 @@ def make_indexing_consistent(
     Put every exposure in one indexing convention, with dials.cosym.
 
     Exposures are indexed one by one, so where the lattice allows more than one
-    convention they can disagree, and lawless merges them regardless. Returns
+    convention they can disagree, and scaling merges them regardless. Returns
     the experiment and reflection files the later steps should read.
     """
     expts = load.experiment_list(working_directory / experiments, check_format=False)
@@ -1631,8 +1631,8 @@ def _report_lorentz(table: flex.reflection_table) -> None:
         xia2_logger.info("The Lorentz correction was applied during integration")
     else:
         xia2_logger.info(
-            "The Lorentz correction was not applied during integration, so it"
-            " is left to lawless (scaling.lorentz)"
+            "The Lorentz correction was not applied during integration, so only"
+            " lawless can apply it (scaling.lorentz)"
         )
 
 
@@ -1681,10 +1681,11 @@ def unmerged_mtz(
     experiments: str = "combined.expt",
     reflections: str = "combined.refl",
 ) -> pathlib.Path:
-    """Run dials.export format=mtz, for lawless."""
+    """Run dials.export format=mtz, for lawless and the report."""
     from xia2.Modules.Laue_TOF.laue_tof_mtz import validate_unmerged_mtz
 
-    # Both intensities when there are profiles: lawless scales on IPR first
+    # Both intensities when there are profiles: lawless scales on IPR first,
+    # and the report compares them
     intensity = _intensity_choice(working_directory / reflections, params)
     if intensity == "profile":
         intensity = "profile+sum"
@@ -1818,20 +1819,39 @@ def run_data_integration(
         )
     if "export" in setup.options.steps:
         export_shelx(run_directory, setup.export_params, experiments, reflections)
-    if "unmerged_mtz" not in setup.options.steps:
+    mtz_file = None
+    if "unmerged_mtz" in setup.options.steps:
+        mtz_file = unmerged_mtz(
+            run_directory, setup.export_params, experiments, reflections
+        )
+    if "scale" not in setup.options.steps:
         return results
-    mtz_file = unmerged_mtz(
-        run_directory, setup.export_params, experiments, reflections
-    )
 
-    if "lawless" in setup.options.steps:
-        from xia2.Modules.Laue_TOF.laue_tof_scale import scale
+    scaling = setup.scaling_params
+    lorentz_applied = _lorentz_applied(run_directory / reflections)
+    if scaling.program == "dials":
+        from xia2.Modules.Laue_TOF.laue_tof_dials_scale import scale_with_dials
 
-        scale(
+        scale_with_dials(
             run_directory,
+            experiments,
+            reflections,
+            scaling,
+            setup.export_params,
             mtz_file,
-            setup.lawless_params,
-            _lorentz_applied(run_directory / reflections),
+            lorentz_applied,
             setup.options.steps,
         )
+    elif mtz_file:
+        from xia2.Modules.Laue_TOF.laue_tof_lawless import scale_with_lawless
+
+        scale_with_lawless(
+            run_directory,
+            mtz_file,
+            scaling.lawless,
+            lorentz_applied,
+            setup.options.steps,
+        )
+    else:
+        xia2_logger.warning("lawless reads the unmerged MTZ, which was not written")
     return results

@@ -391,17 +391,77 @@ output {
 
 scaling_phil_str = """
 scaling {
+  program = *dials lawless
+    .type = choice
+    .help = "dials: dials.lambda_norm fits the wavelength normalisation,"
+            "dials.scale scales, and lawless only merges (ONLYMERGE) and gives"
+            "the merging statistics, since dials.merge cannot read a"
+            "polychromatic beam. Without lawless the run ends unmerged."
+            "lawless: one lawless run normalises, scales and merges."
+    .expert_level = 0
   lorentz = False
     .type = bool
     .help = "Have lawless apply the Lorentz correction, sin^2(theta), on input"
             "(LORENTZ), instead of integration. Mutually exclusive with"
-            "integration.lorentz=True."
+            "integration.lorentz=True. Only with program=lawless."
     .expert_level = 1
+  lambda_norm {
+    wavelength_range = None
+      .type = floats(size=2, value_min=0)
+      .help = "Wavelength range (Angstrom) w(lambda) is fitted over. Defaults to"
+              "the range of the data."
+      .expert_level = 1
+    reference_wavelength = None
+      .type = float(value_min=0)
+      .help = "Wavelength (Angstrom) at which w(lambda) = 1. Defaults to the"
+              "median wavelength of the observations."
+      .expert_level = 1
+    gpr_bins = None
+      .type = int(value_min=4)
+      .help = "Training bins for the Gaussian process (gpr.nbins). Defaults to"
+              "dials.lambda_norm's own."
+      .expert_level = 1
+    phil = None
+      .type = path
+      .help = "Phil options file for dials.lambda_norm. Parameters defined in"
+              "the xia2.laue_tof phil scope take precedence."
+      .expert_level = 2
+  }
+  dials_scale {
+    resolution = None
+      .type = float(value_min=0)
+      .help = "High resolution limit to scale to (cut_data.d_min), in Angstrom."
+      .expert_level = 0
+    anomalous = False
+      .type = bool
+      .help = "Keep Friedel mates apart, in dials.lambda_norm as well."
+      .expert_level = 1
+    decay_correction = False
+      .type = bool
+      .help = "Refine one relative B factor per exposure."
+      .expert_level = 1
+    absorption_correction = False
+      .type = bool
+      .help = "Refine a spherical-harmonic absorption surface shared by the"
+              "exposures."
+      .expert_level = 1
+    panel_correction = False
+      .type = bool
+      .help = "Refine one scale factor per detector panel, shared by the"
+              "exposures."
+      .expert_level = 1
+    phil = None
+      .type = path
+      .help = "Phil options file for dials.scale. Parameters defined in the"
+              "xia2.laue_tof phil scope take precedence."
+      .expert_level = 2
+  }
   lawless {
     executable = None
       .type = path
-      .help = "Path to lawless (the Laue branch of aimless). Defaults to"
-              "'lawless' then 'aimless' on $PATH."
+      .help = "Path to lawless (the Laue branch of aimless), which merges"
+              "for either program. Defaults to 'lawless' then 'aimless' on"
+              "$PATH."
       .expert_level = 0
     probe = *neutron xray
       .type = choice
@@ -470,7 +530,7 @@ scaling {
 workflow_phil_str = """
 workflow {
   steps = *find_spots *index *refine *integrate *combine *cosym *export \
-          *unmerged_mtz *lawless *report
+          *unmerged_mtz *scale *report
     .type = choice(multi=True)
     .help = "Option to turn off particular steps. Multiple choices should be of"
             "the format steps=find_spots+index"
