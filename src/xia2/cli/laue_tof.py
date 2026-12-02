@@ -3,9 +3,12 @@ xia2.laue_tof: A processing pipeline for neutron Laue time-of-flight data,
 using tools from the DIALS package.
 
 The data are expected to be a single crystal measured as one or more stationary
-exposures at different orientations, each exposure a stack of TOF bins. Each
-orientation is processed independently: (bin) -> import -> find_spots -> index
--> refine -> tof_integrate.
+exposures at different orientations, each exposure a stack of TOF bins. The
+exposures are processed together, one program call per step: import ->
+find_spots -> index -> refine -> tof_integrate -> combine -> cosym -> export ->
+dials.lambda_norm -> dials.scale -> lawless (merge) -> report. Each exposure
+keeps its own crystal model; one that will not index alone is seeded from a
+solved one.
 
 The input has to be data dials.import can read, which for a time-of-flight
 experiment means it has already been binned; raw event data must be reduced

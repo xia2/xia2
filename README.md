@@ -61,7 +61,7 @@ Give one file per exposure, by name, wildcard, template or directory. Giving
 the unit cell and space group is strongly recommended:
 
 ```
-xia2.laue_tof data/*.nxs unit_cell=178.6,54.5,80.1,90,108.4,90 space_group=C2
+xia2.laue_tof data/*.nxs unit_cell=34.375,35.183,43.994,90,90,90 space_group=P212121
 xia2.laue_tof image=setting1.h5 image=setting2.h5 unit_cell=... space_group=...
 xia2.laue_tof directory=data unit_cell=... space_group=...
 ```
