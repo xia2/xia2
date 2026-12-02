@@ -151,6 +151,7 @@ class IntegrationParams:
     output_nuggets_dir: Path | None = None
     backend: str = "dials"
     quicken: str = "quicken"
+    background_algorithm: str | None = None
 
     @classmethod
     def from_phil(cls, params):
@@ -170,6 +171,7 @@ class IntegrationParams:
             integration_phil,
             backend=params.integration.backend,
             quicken=params.quicken.executable,
+            background_algorithm=params.integration.background.algorithm,
         )
 
 
@@ -638,6 +640,10 @@ def quicken_integrate(
         args.append(
             f"profile.ellipsoid.rlp_mosaicity.model={integration_params.rlp_mosaicity}"
         )
+    if integration_params.background_algorithm:
+        args.append(
+            f"integration.background.algorithm={integration_params.background_algorithm}"
+        )
     if integration_params.d_min:
         args.append(f"prediction.d_min={integration_params.d_min}")
     if integration_params.d_max:
@@ -686,6 +692,8 @@ def ssx_integrate(
             if integration_params.algorithm == "ellipsoid":
                 model = integration_params.rlp_mosaicity
                 xia2_phil += f"\nprofile.ellipsoid.rlp_mosaicity.model={model}"
+            if integration_params.background_algorithm:
+                xia2_phil += f"\nintegration.background.algorithm={integration_params.background_algorithm}"
             d_min = integration_params.d_min
             d_max = integration_params.d_max
             if d_min:

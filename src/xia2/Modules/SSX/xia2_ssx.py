@@ -182,6 +182,12 @@ integration {
   ellipsoid.rlp_mosaicity = simple1 *simple6 simple1angular1 simple1angular3 simple6angular1
     .type = choice
     .expert_level=3
+  background.algorithm = simple radial
+    .type = choice
+    .help = "The background algorithm for integration, passed to the integrator"
+            "as integration.background.algorithm. If not set, the integrator's"
+            "default (or the value in integration.phil) is used."
+    .expert_level=3
   phil = None
     .type = path
     .help = "Phil options file to use for integration. Parameters defined in"
