@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import time
@@ -86,10 +87,23 @@ def run_dials_command(
     """Run a DIALS program, raising an error if it fails."""
     program = command[0]
     logger.info(f"Running {program}...")
+
+    # Resolve the full path, as on Windows the executable is e.g. dials.import.exe
+    # and subprocess will not add the .exe to a name that already has a "."
+    executable = shutil.which(program)
+    if executable is None:
+        raise FileNotFoundError(f"Could not find {program} on the PATH")
+    command = [executable, *command[1:]]
     logger.debug(f"Running: {' '.join(command)}")
 
+    # The output is only logged, so use errors="replace" to not fail on characters
+    # that aren't valid UTF-8 (e.g. on Windows, where the output may contain CP1252 characters)
     result = subprocess.run(
-        command, cwd=working_dir, capture_output=True, encoding="utf-8"
+        command,
+        cwd=working_dir,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
     )
 
     if result.returncode != 0:
