@@ -474,8 +474,11 @@ class MergeResult:
     name: str = ""
 
 
-def _extract_scaling_params(reduction_params, final_scale=False):
-    # scaling options for scaling without a reference
+def _scaling_phil(reduction_params, final_scale=False, reference=False):
+    """The dials.scale settings xia2 applies, for either scaling backend, as
+    PHIL text (extra_defaults, xia2_phil): xia2_phil takes precedence over a
+    user scaling_phil, which takes precedence over extra_defaults. With
+    reference, the settings for scaling against reduction_params.reference."""
     extra_defaults = """
         model=KB
         scaling_options.full_matrix=False
@@ -486,13 +489,20 @@ def _extract_scaling_params(reduction_params, final_scale=False):
         reflection_selection.method=intensity_ranges
         reflection_selection.Isigma_range=2.0,0.0
         output.additional_stats=True
-        scaling_options.nproc=8
     """
+    if not reference:
+        extra_defaults += "    scaling_options.nproc=8\n"
     xia2_phil = f"""
         anomalous={reduction_params.anomalous}
         reflection_selection.min_partiality={reduction_params.partiality_threshold}
         cut_data.partiality_cutoff={reduction_params.partiality_threshold}
     """
+    if reference:
+        xia2_phil += f"""
+        scaling_options.reference={str(reduction_params.reference)}
+        scaling_options.reference_model.k_sol={reduction_params.reference_ksol}
+        scaling_options.reference_model.b_sol={reduction_params.reference_bsol}
+"""
     if reduction_params.d_min:
         xia2_phil += f"\ncut_data.d_min={reduction_params.d_min}"
     if reduction_params.d_max:
@@ -502,111 +512,58 @@ def _extract_scaling_params(reduction_params, final_scale=False):
             str(round(p, 4)) for p in reduction_params.central_unit_cell.parameters()
         )
         xia2_phil += f"\nreflection_selection.best_unit_cell={vals}"
-    if reduction_params.deltacchalf and final_scale:
+    if reduction_params.deltacchalf and final_scale and not reference:
         xia2_phil += f"""
             filtering.method=deltacchalf
             filtering.deltacchalf.mode=dataset
             filtering.deltacchalf.stdcutoff={reduction_params.stdcutoff}
 """
+    return extra_defaults, xia2_phil
 
+
+def _fetch_scaling_phil(reduction_params, extra_defaults, xia2_phil):
     if reduction_params.scaling_phil:
         itpr = scaling_phil_scope.command_line_argument_interpreter()
         try:
             user_phil = itpr.process(args=[os.fspath(reduction_params.scaling_phil)])[0]
-            working_phil = scaling_phil_scope.fetch(
+            # Note, the order below makes the xia2_phil take precedent
+            # over the user phil, which takes precedent over the extra defaults
+            return scaling_phil_scope.fetch(
                 sources=[
                     parse(extra_defaults),
                     user_phil,
                     parse(xia2_phil),
                 ]
             )
-            # Note, the order above makes the xia2_phil take precedent
-            # over the user phil, which takes precedent over the extra defaults
         except Exception as e:
             xia2_logger.warning(
                 f"Unable to interpret {reduction_params.scaling_phil} as a scaling phil file. Error:\n{e}"
             )
-            working_phil = scaling_phil_scope.fetch(
-                sources=[
-                    parse(extra_defaults),
-                    parse(xia2_phil),
-                ]
-            )
-    else:
-        working_phil = scaling_phil_scope.fetch(
-            sources=[
-                parse(extra_defaults),
-                parse(xia2_phil),
-            ]
-        )
+    return scaling_phil_scope.fetch(
+        sources=[
+            parse(extra_defaults),
+            parse(xia2_phil),
+        ]
+    )
+
+
+def _extract_scaling_params(reduction_params, final_scale=False):
+    # scaling options for scaling without a reference
+    extra_defaults, xia2_phil = _scaling_phil(reduction_params, final_scale)
+    working_phil = _fetch_scaling_phil(reduction_params, extra_defaults, xia2_phil)
     diff_phil = scaling_phil_scope.fetch_diff(source=working_phil)
     params = working_phil.extract()
     return params, diff_phil
 
 
 def _extract_scaling_params_for_scale_against_reference(reduction_params, name):
-    extra_defaults = """
-        model=KB
-        scaling_options.full_matrix=False
-        weighting.error_model.reset_error_model=True
-        scaling_options.outlier_rejection=simple
-        scaling_options.outlier_zmax=4.0
-        reflection_selection.intensity_choice=sum
-        reflection_selection.method=intensity_ranges
-        reflection_selection.Isigma_range=2.0,0.0
-        output.additional_stats=True
-    """
-    xia2_phil = f"""
-        anomalous={reduction_params.anomalous}
-        reflection_selection.min_partiality={reduction_params.partiality_threshold}
-        cut_data.partiality_cutoff={reduction_params.partiality_threshold}
+    extra_defaults, xia2_phil = _scaling_phil(reduction_params, reference=True)
+    xia2_phil += f"""
         output.experiments={name}.expt
         output.reflections={name}.refl
         output.html=dials.scale.{name}.html
-        scaling_options.reference={str(reduction_params.reference)}
-        scaling_options.reference_model.k_sol={reduction_params.reference_ksol}
-        scaling_options.reference_model.b_sol={reduction_params.reference_bsol}
-    """
-    if reduction_params.d_min:
-        xia2_phil += f"\ncut_data.d_min={reduction_params.d_min}"
-    if reduction_params.d_max:
-        xia2_phil += f"\ncut_data.d_max={reduction_params.d_max}"
-    if reduction_params.central_unit_cell:
-        vals = ",".join(
-            str(round(p, 4)) for p in reduction_params.central_unit_cell.parameters()
-        )
-        xia2_phil += f"\nreflection_selection.best_unit_cell={vals}"
-
-    if reduction_params.scaling_phil:
-        itpr = scaling_phil_scope.command_line_argument_interpreter()
-        try:
-            user_phil = itpr.process(args=[os.fspath(reduction_params.scaling_phil)])[0]
-            working_phil = scaling_phil_scope.fetch(
-                sources=[
-                    parse(extra_defaults),
-                    user_phil,
-                    parse(xia2_phil),
-                ]
-            )
-            # Note, the order above makes the xia2_phil take precedent
-            # over the user phil, which takes precedent over the extra defaults
-        except Exception as e:
-            xia2_logger.warning(
-                f"Unable to interpret {reduction_params.scaling_phil} as a scaling phil file. Error:\n{e}"
-            )
-            working_phil = scaling_phil_scope.fetch(
-                sources=[
-                    parse(extra_defaults),
-                    parse(xia2_phil),
-                ]
-            )
-    else:
-        working_phil = scaling_phil_scope.fetch(
-            sources=[
-                parse(extra_defaults),
-                parse(xia2_phil),
-            ]
-        )
+"""
+    working_phil = _fetch_scaling_phil(reduction_params, extra_defaults, xia2_phil)
     diff_phil = scaling_phil_scope.fetch_diff(source=working_phil)
     params = working_phil.extract()
     return params, diff_phil
@@ -629,7 +586,8 @@ def quicken_scale(
     reduction_params: ReductionParams,
     out_expt: str,
     out_refl: str,
-    reference: Path | None = None,
+    final_scale: bool = False,
+    reference: bool = False,
     in_expt: str = "input.expt",
     in_refl: str = "input.refl",
     logfile: str = "quicken.scale.log",
@@ -639,7 +597,10 @@ def quicken_scale(
     working_directory (which must be the current directory) and quicken is asked
     to write the scaled output to out_expt/out_refl. Returns the paths of the
     scaled output files that quicken produced. If scaling is run in parallel,
-    the input files should be named uniquely per job to avoid clashes."""
+    the input files should be named uniquely per job to avoid clashes.
+
+    quicken is given the same settings as dials.scale (_scaling_phil), as PHIL
+    files next to the input, so it refuses any it does not implement."""
     if len(tables) > 1:
         table = flex.reflection_table.concat(tables)
         table.reset_ids()
@@ -647,28 +608,29 @@ def quicken_scale(
         table = tables[0]
     expts.as_file(in_expt)
     table.as_file(in_refl)
+    extra_defaults, xia2_phil = _scaling_phil(
+        reduction_params, final_scale, reference=reference
+    )
+    stem = Path(in_expt).stem
+    defaults_phil, settings_phil = f"{stem}.defaults.phil", f"{stem}.xia2.phil"
+    Path(defaults_phil).write_text(extra_defaults)
+    Path(settings_phil).write_text(xia2_phil)
     args = [
         "scale",
         in_expt,
         in_refl,
-        f"output.experiments={out_expt}",
-        f"output.reflections={out_refl}",
-        f"nproc={reduction_params.nproc}",
+        defaults_phil,
     ]
-    if reduction_params.anomalous:
-        args.append("anomalous=True")
-    if reduction_params.d_min:
-        args.append(f"d_min={reduction_params.d_min}")
-    if reduction_params.d_max:
-        args.append(f"d_max={reduction_params.d_max}")
-    if reduction_params.partiality_threshold:
-        args.append(f"partiality_threshold={reduction_params.partiality_threshold}")
-    if reference is not None:
-        args.append(f"reference={reference}")
-        args.append(f"reference_model.k_sol={reduction_params.reference_ksol}")
-        args.append(f"reference_model.b_sol={reduction_params.reference_bsol}")
     if reduction_params.scaling_phil:
         args.append(os.fspath(reduction_params.scaling_phil))
+    args += [
+        settings_phil,
+        f"output.experiments={out_expt}",
+        f"output.reflections={out_refl}",
+        # xia2's thread count, for quicken scale's top-level nproc. Until quicken
+        # has one, this sets scaling_options.nproc (the refinement block count).
+        f"nproc={reduction_params.nproc}",
+    ]
     run_quicken(reduction_params.quicken, args, logfile)
     expt_out = working_directory / out_expt
     refl_out = working_directory / out_refl
@@ -709,7 +671,7 @@ def scale_against_reference(
                 reduction_params,
                 out_expt,
                 out_refl,
-                reference=reduction_params.reference,
+                reference=True,
                 # The batches may be scaled in parallel, in the same directory.
                 in_expt=f"input.{name}.expt",
                 in_refl=f"input.{name}.refl",
@@ -886,6 +848,7 @@ def scale_on_batches(
                 reduction_params,
                 out_expt,
                 out_refl,
+                final_scale=final_scale,
                 in_expt=in_expt,
                 in_refl=in_refl,
                 logfile=quicken_log,

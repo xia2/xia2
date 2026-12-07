@@ -150,10 +150,14 @@ def _quicken_params(**overrides):
     return ReductionParams(sgtbx.space_group_info("P1").group(), **kwargs)
 
 
+def _settings(path):
+    return [line.strip() for line in path.read_text().splitlines() if line.strip()]
+
+
 def test_quicken_scale_arguments(tmp_path, monkeypatch):
     """The scaling stage calls out to the external program instead of scaling
-    in-process, passing the combined input and the relevant options, and reads
-    back the scaled output it produces."""
+    in-process, passing the combined input and dials.scale's settings as PHIL
+    files, and reads back the scaled output it produces."""
     monkeypatch.chdir(tmp_path)
     calls = []
 
@@ -172,13 +176,36 @@ def test_quicken_scale_arguments(tmp_path, monkeypatch):
         tmp_path, elist, [table], params, "scaled.expt", "scaled.refl"
     )
     cmd = calls[0]
-    assert cmd[:4] == ["quicken", "scale", "input.expt", "input.refl"]
-    assert "output.experiments=scaled.expt" in cmd
-    assert "output.reflections=scaled.refl" in cmd
-    assert "nproc=4" in cmd
-    assert "d_min=1.8" in cmd
-    assert "anomalous=True" in cmd
-    assert "partiality_threshold=0.25" in cmd
+    assert cmd == [
+        "quicken",
+        "scale",
+        "input.expt",
+        "input.refl",
+        "input.defaults.phil",
+        "input.xia2.phil",
+        "output.experiments=scaled.expt",
+        "output.reflections=scaled.refl",
+        "nproc=4",
+    ]
+    defaults = _settings(tmp_path / "input.defaults.phil")
+    assert "model=KB" in defaults
+    assert "scaling_options.nproc=8" in defaults
+    settings = _settings(tmp_path / "input.xia2.phil")
+    assert "anomalous=True" in settings
+    assert "reflection_selection.min_partiality=0.25" in settings
+    assert "cut_data.partiality_cutoff=0.25" in settings
+    assert "cut_data.d_min=1.8" in settings
+    # the files hold exactly the settings dials.scale is given
+    working = drp.scaling_phil_scope.fetch(
+        sources=[
+            iotbx.phil.parse((tmp_path / "input.defaults.phil").read_text()),
+            iotbx.phil.parse((tmp_path / "input.xia2.phil").read_text()),
+        ]
+    )
+    _, diff_phil = drp._extract_scaling_params(params)
+    assert (
+        drp.scaling_phil_scope.fetch_diff(source=working).as_str() == diff_phil.as_str()
+    )
     # the combined input was written and the scaled output is what quicken made
     assert (tmp_path / "input.expt").is_file()
     assert (tmp_path / "input.refl").is_file()
@@ -188,7 +215,8 @@ def test_quicken_scale_arguments(tmp_path, monkeypatch):
 
 
 def test_quicken_scale_with_reference(tmp_path, monkeypatch):
-    """Scaling against a reference passes the reference and its model."""
+    """Scaling against a reference passes the reference and its model, and a
+    user scaling phil file between the defaults and xia2's settings."""
     monkeypatch.chdir(tmp_path)
     calls = []
 
@@ -206,7 +234,9 @@ def test_quicken_scale_with_reference(tmp_path, monkeypatch):
 
     monkeypatch.setattr(dip.subprocess, "run", fake_run)
     elist, table = _minimal_expts_and_table()
-    params = _quicken_params(reference=tmp_path / "model.mtz")
+    user_phil = tmp_path / "user.phil"
+    user_phil.write_text("scaling_options.outlier_zmax=6\n")
+    params = _quicken_params(reference=tmp_path / "model.mtz", scaling_phil=user_phil)
     drp.quicken_scale(
         tmp_path,
         elist,
@@ -214,12 +244,25 @@ def test_quicken_scale_with_reference(tmp_path, monkeypatch):
         params,
         "batch.expt",
         "batch.refl",
-        reference=params.reference,
+        reference=True,
+        in_expt="input.batch.expt",
+        in_refl="input.batch.refl",
     )
     cmd = calls[0]
-    assert f"reference={params.reference}" in cmd
-    assert "reference_model.k_sol=0.35" in cmd
-    assert "reference_model.b_sol=46.0" in cmd
+    assert cmd[4:7] == [
+        "input.batch.defaults.phil",
+        str(user_phil),
+        "input.batch.xia2.phil",
+    ]
+    settings = _settings(tmp_path / "input.batch.xia2.phil")
+    assert f"scaling_options.reference={params.reference}" in settings
+    assert "scaling_options.reference_model.k_sol=0.35" in settings
+    assert "scaling_options.reference_model.b_sol=46.0" in settings
+    # dials.scale's default block count when scaling against a reference
+    assert not any(
+        s.startswith("scaling_options.nproc")
+        for s in _settings(tmp_path / "input.batch.defaults.phil")
+    )
 
 
 def test_quicken_scale_missing_output(tmp_path, monkeypatch):
