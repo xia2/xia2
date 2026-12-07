@@ -79,6 +79,7 @@ class ReductionParams:
     stdcutoff: float = 4.0
     scaling_backend: str = "dials"
     cosym_backend: str = "dials"
+    merge_backend: str = "dials"
     quicken: str = "quicken"
 
     @classmethod
@@ -169,5 +170,6 @@ class ReductionParams:
             params.filtering.stdcutoff,
             params.scaling.backend,
             params.symmetry.backend,
+            params.merging.backend,
             params.quicken.executable,
         )

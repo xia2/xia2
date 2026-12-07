@@ -26,6 +26,7 @@ from xia2.Modules.SSX.data_reduction_programs import (
     merge,
     parallel_cosym,
     prepare_scaled_array,
+    quicken_merge,
     scale_parallel_batches,
     scale_reindex_single,
     split_integrated_data,
@@ -497,6 +498,9 @@ class BaseDataReduction:
             merge_input = apply_scaled_array_to_all_files(
                 merge_wds["merged"], scaled_results, self._reduction_params
             )
+        if self._reduction_params.merge_backend == "quicken":
+            self._merge_with_quicken(merge_input, merge_wds, best_unit_cell)
+            return
         name_to_expts_arr: dict[str, tuple] = dict.fromkeys(merge_input.keys(), ())
 
         futures = {}
@@ -574,3 +578,39 @@ class BaseDataReduction:
                         )
             for mergefuture in concurrent.futures.as_completed(future_list):
                 record_merge_files(mergefuture.result(), merge_wds)
+
+    def _merge_with_quicken(
+        self,
+        merge_input: dict[str, list[FilePair]],
+        merge_wds: dict[str, Path],
+        best_unit_cell: uctbx.unit_cell,
+    ) -> None:
+        """Merge each group's files with quicken merge, as _merge does with
+        dials.merge, then again at the suggested resolution limit where there
+        is one. The groups are merged one at a time, each with nproc threads."""
+        params = self._reduction_params
+        summaries = {}
+        resolution_limits = {}
+        for name, filelist in merge_input.items():
+            mergeresult = quicken_merge(
+                merge_wds[name], filelist, params, params.d_min, best_unit_cell, name
+            )
+            if len(merge_input) > 1:
+                xia2_logger.info(f"Merged {name}")
+            resolution_limit = record_merge_files(mergeresult, merge_wds)
+            summaries[name] = mergeresult.summary
+            if resolution_limit:
+                resolution_limits[name] = resolution_limit
+        for summary in summaries.values():
+            if summary:
+                xia2_logger.info(summary)
+        for name, resolution_limit in resolution_limits.items():
+            mergeresult = quicken_merge(
+                merge_wds[name],
+                merge_input[name],
+                params,
+                resolution_limit,
+                best_unit_cell,
+                name,
+            )
+            record_merge_files(mergeresult, merge_wds)

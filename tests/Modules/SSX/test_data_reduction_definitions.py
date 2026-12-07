@@ -100,3 +100,13 @@ def test_scaling_backend(phil_str, expected_backend, expected_quicken):
     reduction_params = _reduction_params(phil_str)
     assert reduction_params.scaling_backend == expected_backend
     assert reduction_params.quicken == expected_quicken
+
+
+@pytest.mark.parametrize(
+    ("phil_str", "expected_backend"),
+    [("", "dials"), ("merging.backend=quicken", "quicken")],
+)
+def test_merge_backend(phil_str, expected_backend):
+    """Merging defaults to in-process dials.merge, and can be delegated to the
+    external quicken program."""
+    assert _reduction_params(phil_str).merge_backend == expected_backend

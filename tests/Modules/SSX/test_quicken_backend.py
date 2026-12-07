@@ -5,7 +5,7 @@ import subprocess
 
 import iotbx.phil
 import pytest
-from cctbx import sgtbx
+from cctbx import sgtbx, uctbx
 from dials.array_family import flex
 from dxtbx.model import Beam, Crystal, Experiment, ExperimentList, Scan
 
@@ -293,6 +293,74 @@ def test_quicken_scale_failure_is_reported(tmp_path, monkeypatch):
         drp.quicken_scale(
             tmp_path, elist, [table], _quicken_params(), "scaled.expt", "scaled.refl"
         )
+
+
+def _fake_quicken_merge(calls, tmp_path, table_1_stats):
+    """A stand-in for quicken merge: records the command, and writes the MTZ, a
+    JSON in dials.merge's layout and quicken's crystal count to its output."""
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        mtz = next(a.split("=", 1)[1] for a in cmd if a.startswith("output.mtz="))
+        js = next(a.split("=", 1)[1] for a in cmd if a.startswith("output.json="))
+        (tmp_path / mtz).write_bytes(b"quicken output")
+        (tmp_path / js).write_text(
+            json.dumps({"1.0": {"table_1_stats": table_1_stats}})
+        )
+        return subprocess.CompletedProcess(cmd, 0, "", "INFO 3 crystals in 2 files")
+
+    return fake_run
+
+
+def test_quicken_merge_arguments(tmp_path, monkeypatch):
+    """Merging calls out to quicken merge with the scaled files and the settings
+    merge() gives dials.merge, and reads the table 1 statistics back."""
+    calls = []
+    monkeypatch.setattr(
+        dip.subprocess, "run", _fake_quicken_merge(calls, tmp_path, "table 1")
+    )
+    files = [
+        FilePair(tmp_path / "a.expt", tmp_path / "a.refl"),
+        FilePair(tmp_path / "b.expt", tmp_path / "b.refl"),
+    ]
+    params = _quicken_params(merge_backend="quicken", partiality_threshold=0.3)
+    cell = uctbx.unit_cell((51.25, 52.5, 53.125, 90, 90, 90))
+    result = drp.quicken_merge(tmp_path, files, params, 1.8, cell, "group_1")
+    assert calls[0] == [
+        "quicken",
+        "merge",
+        str(tmp_path / "a.expt"),
+        str(tmp_path / "a.refl"),
+        str(tmp_path / "b.expt"),
+        str(tmp_path / "b.refl"),
+        "partiality_threshold=0.3",
+        "assess_space_group=False",
+        "combine_partials=False",
+        "output.additional_stats=True",
+        "output.mtz=group_1.mtz",
+        "output.json=dials.merge.group_1.json",
+        "--nproc",
+        "4",
+        "d_min=1.8",
+        "best_unit_cell=51.25,52.5,53.125,90.0,90.0,90.0",
+    ]
+    assert result.merge_file == tmp_path / "group_1.mtz"
+    assert result.logfile == tmp_path / "quicken.merge.group_1.log"
+    assert result.jsonfile == tmp_path / "dials.merge.group_1.json"
+    assert result.table_1_stats == "table 1"
+    assert result.summary == "Merged 3 crystals in group_1\ntable 1"
+
+
+def test_quicken_merge_all_data(tmp_path, monkeypatch):
+    """Merging all data together names the outputs as dials.merge's are."""
+    calls = []
+    monkeypatch.setattr(dip.subprocess, "run", _fake_quicken_merge(calls, tmp_path, ""))
+    files = [FilePair(tmp_path / "a.expt", tmp_path / "a.refl")]
+    result = drp.quicken_merge(tmp_path, files, _quicken_params(), name="merged")
+    assert "output.mtz=merged.mtz" in calls[0]
+    assert "output.json=dials.merge.json" in calls[0]
+    assert not any(a.startswith(("d_min=", "best_unit_cell=")) for a in calls[0])
+    assert result.summary == ""
 
 
 def _cosym_params(**overrides):

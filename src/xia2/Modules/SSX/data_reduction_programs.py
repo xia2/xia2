@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import random
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -431,6 +432,68 @@ def merge(
     return result
 
 
+def quicken_merge(
+    working_directory: Path,
+    files: list[FilePair],
+    reduction_params: ReductionParams,
+    d_min: float | None = None,
+    best_unit_cell: uctbx.unit_cell | None = None,
+    name: str = "",
+) -> MergeResult:
+    """Merge by calling out to the external quicken program, instead of running
+    dials.merge in-process, with the settings merge() gives dials.merge. quicken
+    reads the scaled files itself. The MTZ and JSON are named as merge() names
+    them; the JSON, in dials.merge's layout, holds the table 1 statistics."""
+    logfile = "quicken.merge.log"
+    filename = "merged.mtz"
+    json_file = "dials.merge.json"
+    if name and name != "merged":
+        logfile = f"quicken.merge.{name}.log"
+        filename = f"{name}.mtz"
+        json_file = f"dials.merge.{name}.json"
+    args = ["merge"]
+    for fp in files:
+        args += [os.fspath(fp.expt), os.fspath(fp.refl)]
+    args += [
+        f"partiality_threshold={reduction_params.partiality_threshold}",
+        "assess_space_group=False",
+        "combine_partials=False",
+        "output.additional_stats=True",
+        f"output.mtz={filename}",
+        f"output.json={json_file}",
+        "--nproc",
+        str(reduction_params.nproc),
+    ]
+    if d_min:
+        args.append(f"d_min={d_min}")
+    if best_unit_cell:
+        vals = ",".join(str(p) for p in best_unit_cell.parameters())
+        args.append(f"best_unit_cell={vals}")
+    with run_in_directory(working_directory), record_step("quicken merge"):
+        run_quicken(reduction_params.quicken, args, logfile)
+        with open(json_file) as f:
+            json_data = json.load(f)
+        log_text = Path(logfile).read_text()
+    result = MergeResult(
+        working_directory / filename,
+        working_directory / logfile,
+        working_directory / json_file,
+        None,
+        name=name,
+    )
+    wlkey = list(json_data.keys())[0]
+    table_1_stats = json_data[wlkey].get("table_1_stats", "")
+    n_crystals = re.search(r"(\d+) crystals in ", log_text)
+    count = f"{n_crystals.group(1)} " if n_crystals else ""
+    result.summary = (
+        f"Merged {count}crystals in {', '.join(name.split('.'))}\n"
+        if name != "merged"
+        else ""
+    ) + f"{table_1_stats}"
+    result.table_1_stats = table_1_stats
+    return result
+
+
 scaled_cols_to_keep = [
     "miller_index",
     "inverse_scale_factor",
@@ -627,8 +690,8 @@ def quicken_scale(
         settings_phil,
         f"output.experiments={out_expt}",
         f"output.reflections={out_refl}",
-        # xia2's thread count, for quicken scale's top-level nproc. Until quicken
-        # has one, this sets scaling_options.nproc (the refinement block count).
+        # xia2's thread count: quicken scale's top-level nproc, not
+        # scaling_options.nproc (dials.scale's refinement block count).
         f"nproc={reduction_params.nproc}",
     ]
     run_quicken(reduction_params.quicken, args, logfile)

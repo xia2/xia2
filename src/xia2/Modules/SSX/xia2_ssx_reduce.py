@@ -206,12 +206,20 @@ scaling {
             "over identical options defined in the phil file."
     .expert_level = 3
 }
+merging {
+  backend = *dials quicken
+    .type = choice
+    .help = "The merger: DIALS (dials.merge, run in-process), or quicken (run as a"
+            "separate program, quicken.executable) for comparison."
+    .expert_level = 3
+}
 quicken {
   executable = quicken
     .type = str
     .help = "The quicken program, for spotfinding.backend=quicken,"
             "indexing.backend=quicken, integration.backend=quicken,"
-            "symmetry.backend=quicken or scaling.backend=quicken."
+            "symmetry.backend=quicken, scaling.backend=quicken or"
+            "merging.backend=quicken."
     .expert_level = 3
 }
 """
