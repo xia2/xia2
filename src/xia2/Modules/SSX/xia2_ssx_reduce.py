@@ -98,6 +98,14 @@ reference = None
           "Can be a model pdb/cif file or a cif/mtz data file contaning"
           "intensity information."
   .expert_level = 1
+log_timestamp = False
+  .type = bool
+  .help = "Prepend lines in the DIALS log files (dials.scale.log,"
+          "dials.merge.log/dials.merge_full.log, dials.cosym_reindex.log) with"
+          "the RFC3339 timestamp of when they were logged, e.g."
+          "2026-12-01T09:03:39+02:00. Equivalent to setting the"
+          "DIALS_LOG_TIMESTAMP environment variable."
+  .expert_level = 1
 partiality_threshold = 0.25
   .type = float
   .help = "Filter out reflections below this partiality in data reduction."
@@ -164,6 +172,12 @@ filtering {
             "be useful for debugging or further analysis."
 }
 symmetry {
+  backend = *dials quicken
+    .type = choice
+    .help = "The symmetry analysis program: DIALS (dials.cosym, run in-process),"
+            "or quicken (run as a separate program, quicken.executable) for"
+            "comparison."
+    .expert_level = 3
   space_group = None
     .type = space_group
     .expert_level = 2
@@ -180,6 +194,11 @@ symmetry {
     .expert_level = 3
 }
 scaling {
+  backend = *dials quicken
+    .type = choice
+    .help = "The scaler: DIALS (dials.scale, run in-process), or quicken (run as a"
+            "separate program, quicken.executable) for comparison."
+    .expert_level = 3
   anomalous = False
     .type = bool
     .help = "If True, keep anomalous pairs separate during scaling."
@@ -193,6 +212,22 @@ scaling {
     .help = "Phil options file to use for dials.scale. "
             "Parameters defined in the xia2.ssx phil scope will take precedent"
             "over identical options defined in the phil file."
+    .expert_level = 3
+}
+merging {
+  backend = *dials quicken
+    .type = choice
+    .help = "The merger: DIALS (dials.merge, run in-process), or quicken (run as a"
+            "separate program, quicken.executable) for comparison."
+    .expert_level = 3
+}
+quicken {
+  executable = quicken
+    .type = str
+    .help = "The quicken program, for spotfinding.backend=quicken,"
+            "indexing.backend=quicken, integration.backend=quicken,"
+            "symmetry.backend=quicken, scaling.backend=quicken or"
+            "merging.backend=quicken."
     .expert_level = 3
 }
 """

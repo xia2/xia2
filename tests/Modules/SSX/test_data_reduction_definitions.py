@@ -73,3 +73,46 @@ def test_repeated_series_repeat_names(phil_str, expected_names):
 def test_invalid_series_repeat(phil_str):
     with pytest.raises(ValueError):
         _reduction_params(phil_str)
+
+
+def test_scaling_backend_defaults():
+    """Scaling defaults to the in-process DIALS scaler."""
+    reduction_params = _reduction_params("")
+    assert reduction_params.scaling_backend == "dials"
+    assert reduction_params.quicken == "quicken"
+
+
+@pytest.mark.parametrize(
+    ("phil_str", "expected_backend", "expected_quicken"),
+    [
+        ("scaling.backend=quicken", "quicken", "quicken"),
+        (
+            "scaling.backend=quicken\nquicken.executable=/opt/quicken",
+            "quicken",
+            "/opt/quicken",
+        ),
+        ("scaling.backend=dials", "dials", "quicken"),
+    ],
+)
+def test_scaling_backend(phil_str, expected_backend, expected_quicken):
+    """The scaling stage can be delegated to the external quicken program, whose
+    executable is set by quicken.executable."""
+    reduction_params = _reduction_params(phil_str)
+    assert reduction_params.scaling_backend == expected_backend
+    assert reduction_params.quicken == expected_quicken
+
+
+def test_log_timestamp():
+    """log_timestamp= enables the RFC3339 timestamp prefix in the DIALS log files."""
+    assert _reduction_params("").log_timestamp is False
+    assert _reduction_params("log_timestamp=True").log_timestamp is True
+
+
+@pytest.mark.parametrize(
+    ("phil_str", "expected_backend"),
+    [("", "dials"), ("merging.backend=quicken", "quicken")],
+)
+def test_merge_backend(phil_str, expected_backend):
+    """Merging defaults to in-process dials.merge, and can be delegated to the
+    external quicken program."""
+    assert _reduction_params(phil_str).merge_backend == expected_backend

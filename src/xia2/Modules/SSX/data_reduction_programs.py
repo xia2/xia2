@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import random
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,6 +42,7 @@ from xia2.Driver.timing import record_step
 from xia2.Handlers.Citations import Citations
 from xia2.Handlers.Files import FileHandler
 from xia2.Modules.SSX.batch_cosym import BatchCosym
+from xia2.Modules.SSX.data_integration_programs import run_quicken
 from xia2.Modules.SSX.data_reduction_definitions import FilePair, ReductionParams
 from xia2.Modules.SSX.reporting import condensed_unit_cell_info
 from xia2.Modules.SSX.util import log_to_file, run_in_directory
@@ -430,6 +432,68 @@ def merge(
     return result
 
 
+def quicken_merge(
+    working_directory: Path,
+    files: list[FilePair],
+    reduction_params: ReductionParams,
+    d_min: float | None = None,
+    best_unit_cell: uctbx.unit_cell | None = None,
+    name: str = "",
+) -> MergeResult:
+    """Merge by calling out to the external quicken program, instead of running
+    dials.merge in-process, with the settings merge() gives dials.merge. quicken
+    reads the scaled files itself. The MTZ and JSON are named as merge() names
+    them; the JSON, in dials.merge's layout, holds the table 1 statistics."""
+    logfile = "quicken.merge.log"
+    filename = "merged.mtz"
+    json_file = "dials.merge.json"
+    if name and name != "merged":
+        logfile = f"quicken.merge.{name}.log"
+        filename = f"{name}.mtz"
+        json_file = f"dials.merge.{name}.json"
+    args = ["merge"]
+    for fp in files:
+        args += [os.fspath(fp.expt), os.fspath(fp.refl)]
+    args += [
+        f"partiality_threshold={reduction_params.partiality_threshold}",
+        "assess_space_group=False",
+        "combine_partials=False",
+        "output.additional_stats=True",
+        f"output.mtz={filename}",
+        f"output.json={json_file}",
+        "--nproc",
+        str(reduction_params.nproc),
+    ]
+    if d_min:
+        args.append(f"d_min={d_min}")
+    if best_unit_cell:
+        vals = ",".join(str(p) for p in best_unit_cell.parameters())
+        args.append(f"best_unit_cell={vals}")
+    with run_in_directory(working_directory), record_step("quicken merge"):
+        run_quicken(reduction_params.quicken, args, logfile)
+        with open(json_file) as f:
+            json_data = json.load(f)
+        log_text = Path(logfile).read_text()
+    result = MergeResult(
+        working_directory / filename,
+        working_directory / logfile,
+        working_directory / json_file,
+        None,
+        name=name,
+    )
+    wlkey = list(json_data.keys())[0]
+    table_1_stats = json_data[wlkey].get("table_1_stats", "")
+    n_crystals = re.search(r"(\d+) crystals in ", log_text)
+    count = f"{n_crystals.group(1)} " if n_crystals else ""
+    result.summary = (
+        f"Merged {count}crystals in {', '.join(name.split('.'))}\n"
+        if name != "merged"
+        else ""
+    ) + f"{table_1_stats}"
+    result.table_1_stats = table_1_stats
+    return result
+
+
 scaled_cols_to_keep = [
     "miller_index",
     "inverse_scale_factor",
@@ -473,8 +537,11 @@ class MergeResult:
     name: str = ""
 
 
-def _extract_scaling_params(reduction_params, final_scale=False):
-    # scaling options for scaling without a reference
+def _scaling_phil(reduction_params, final_scale=False, reference=False):
+    """The dials.scale settings xia2 applies, for either scaling backend, as
+    PHIL text (extra_defaults, xia2_phil): xia2_phil takes precedence over a
+    user scaling_phil, which takes precedence over extra_defaults. With
+    reference, the settings for scaling against reduction_params.reference."""
     extra_defaults = """
         model=KB
         scaling_options.full_matrix=False
@@ -485,13 +552,20 @@ def _extract_scaling_params(reduction_params, final_scale=False):
         reflection_selection.method=intensity_ranges
         reflection_selection.Isigma_range=2.0,0.0
         output.additional_stats=True
-        scaling_options.nproc=8
     """
+    if not reference:
+        extra_defaults += "    scaling_options.nproc=8\n"
     xia2_phil = f"""
         anomalous={reduction_params.anomalous}
         reflection_selection.min_partiality={reduction_params.partiality_threshold}
         cut_data.partiality_cutoff={reduction_params.partiality_threshold}
     """
+    if reference:
+        xia2_phil += f"""
+        scaling_options.reference={str(reduction_params.reference)}
+        scaling_options.reference_model.k_sol={reduction_params.reference_ksol}
+        scaling_options.reference_model.b_sol={reduction_params.reference_bsol}
+"""
     if reduction_params.d_min:
         xia2_phil += f"\ncut_data.d_min={reduction_params.d_min}"
     if reduction_params.d_max:
@@ -501,111 +575,58 @@ def _extract_scaling_params(reduction_params, final_scale=False):
             str(round(p, 4)) for p in reduction_params.central_unit_cell.parameters()
         )
         xia2_phil += f"\nreflection_selection.best_unit_cell={vals}"
-    if reduction_params.deltacchalf and final_scale:
+    if reduction_params.deltacchalf and final_scale and not reference:
         xia2_phil += f"""
             filtering.method=deltacchalf
             filtering.deltacchalf.mode=dataset
             filtering.deltacchalf.stdcutoff={reduction_params.stdcutoff}
 """
+    return extra_defaults, xia2_phil
 
+
+def _fetch_scaling_phil(reduction_params, extra_defaults, xia2_phil):
     if reduction_params.scaling_phil:
         itpr = scaling_phil_scope.command_line_argument_interpreter()
         try:
             user_phil = itpr.process(args=[os.fspath(reduction_params.scaling_phil)])[0]
-            working_phil = scaling_phil_scope.fetch(
+            # Note, the order below makes the xia2_phil take precedent
+            # over the user phil, which takes precedent over the extra defaults
+            return scaling_phil_scope.fetch(
                 sources=[
                     parse(extra_defaults),
                     user_phil,
                     parse(xia2_phil),
                 ]
             )
-            # Note, the order above makes the xia2_phil take precedent
-            # over the user phil, which takes precedent over the extra defaults
         except Exception as e:
             xia2_logger.warning(
                 f"Unable to interpret {reduction_params.scaling_phil} as a scaling phil file. Error:\n{e}"
             )
-            working_phil = scaling_phil_scope.fetch(
-                sources=[
-                    parse(extra_defaults),
-                    parse(xia2_phil),
-                ]
-            )
-    else:
-        working_phil = scaling_phil_scope.fetch(
-            sources=[
-                parse(extra_defaults),
-                parse(xia2_phil),
-            ]
-        )
+    return scaling_phil_scope.fetch(
+        sources=[
+            parse(extra_defaults),
+            parse(xia2_phil),
+        ]
+    )
+
+
+def _extract_scaling_params(reduction_params, final_scale=False):
+    # scaling options for scaling without a reference
+    extra_defaults, xia2_phil = _scaling_phil(reduction_params, final_scale)
+    working_phil = _fetch_scaling_phil(reduction_params, extra_defaults, xia2_phil)
     diff_phil = scaling_phil_scope.fetch_diff(source=working_phil)
     params = working_phil.extract()
     return params, diff_phil
 
 
 def _extract_scaling_params_for_scale_against_reference(reduction_params, name):
-    extra_defaults = """
-        model=KB
-        scaling_options.full_matrix=False
-        weighting.error_model.reset_error_model=True
-        scaling_options.outlier_rejection=simple
-        scaling_options.outlier_zmax=4.0
-        reflection_selection.intensity_choice=sum
-        reflection_selection.method=intensity_ranges
-        reflection_selection.Isigma_range=2.0,0.0
-        output.additional_stats=True
-    """
-    xia2_phil = f"""
-        anomalous={reduction_params.anomalous}
-        reflection_selection.min_partiality={reduction_params.partiality_threshold}
-        cut_data.partiality_cutoff={reduction_params.partiality_threshold}
+    extra_defaults, xia2_phil = _scaling_phil(reduction_params, reference=True)
+    xia2_phil += f"""
         output.experiments={name}.expt
         output.reflections={name}.refl
         output.html=dials.scale.{name}.html
-        scaling_options.reference={str(reduction_params.reference)}
-        scaling_options.reference_model.k_sol={reduction_params.reference_ksol}
-        scaling_options.reference_model.b_sol={reduction_params.reference_bsol}
-    """
-    if reduction_params.d_min:
-        xia2_phil += f"\ncut_data.d_min={reduction_params.d_min}"
-    if reduction_params.d_max:
-        xia2_phil += f"\ncut_data.d_max={reduction_params.d_max}"
-    if reduction_params.central_unit_cell:
-        vals = ",".join(
-            str(round(p, 4)) for p in reduction_params.central_unit_cell.parameters()
-        )
-        xia2_phil += f"\nreflection_selection.best_unit_cell={vals}"
-
-    if reduction_params.scaling_phil:
-        itpr = scaling_phil_scope.command_line_argument_interpreter()
-        try:
-            user_phil = itpr.process(args=[os.fspath(reduction_params.scaling_phil)])[0]
-            working_phil = scaling_phil_scope.fetch(
-                sources=[
-                    parse(extra_defaults),
-                    user_phil,
-                    parse(xia2_phil),
-                ]
-            )
-            # Note, the order above makes the xia2_phil take precedent
-            # over the user phil, which takes precedent over the extra defaults
-        except Exception as e:
-            xia2_logger.warning(
-                f"Unable to interpret {reduction_params.scaling_phil} as a scaling phil file. Error:\n{e}"
-            )
-            working_phil = scaling_phil_scope.fetch(
-                sources=[
-                    parse(extra_defaults),
-                    parse(xia2_phil),
-                ]
-            )
-    else:
-        working_phil = scaling_phil_scope.fetch(
-            sources=[
-                parse(extra_defaults),
-                parse(xia2_phil),
-            ]
-        )
+"""
+    working_phil = _fetch_scaling_phil(reduction_params, extra_defaults, xia2_phil)
     diff_phil = scaling_phil_scope.fetch_diff(source=working_phil)
     params = working_phil.extract()
     return params, diff_phil
@@ -619,6 +640,69 @@ class ProgramResult:
     htmlfile: Path | None
     jsonfile: Path | None
     resolutionlimit: float | None = None
+
+
+def quicken_scale(
+    working_directory: Path,
+    expts: ExperimentList,
+    tables: list[flex.reflection_table],
+    reduction_params: ReductionParams,
+    out_expt: str,
+    out_refl: str,
+    final_scale: bool = False,
+    reference: bool = False,
+    in_expt: str = "input.expt",
+    in_refl: str = "input.refl",
+    logfile: str = "quicken.scale.log",
+) -> tuple[Path, Path]:
+    """Scale by calling out to the external quicken program, instead of running
+    dials.scale in-process. The combined input is written to in_expt/in_refl in
+    working_directory (which must be the current directory) and quicken is asked
+    to write the scaled output to out_expt/out_refl. Returns the paths of the
+    scaled output files that quicken produced. If scaling is run in parallel,
+    the input files should be named uniquely per job to avoid clashes.
+
+    quicken is given the same settings as dials.scale (_scaling_phil), as PHIL
+    files next to the input, so it refuses any it does not implement."""
+    if len(tables) > 1:
+        table = flex.reflection_table.concat(tables)
+        table.reset_ids()
+    else:
+        table = tables[0]
+    expts.as_file(in_expt)
+    table.as_file(in_refl)
+    extra_defaults, xia2_phil = _scaling_phil(
+        reduction_params, final_scale, reference=reference
+    )
+    stem = Path(in_expt).stem
+    defaults_phil, settings_phil = f"{stem}.defaults.phil", f"{stem}.xia2.phil"
+    Path(defaults_phil).write_text(extra_defaults)
+    Path(settings_phil).write_text(xia2_phil)
+    args = [
+        "scale",
+        in_expt,
+        in_refl,
+        defaults_phil,
+    ]
+    if reduction_params.scaling_phil:
+        args.append(os.fspath(reduction_params.scaling_phil))
+    args += [
+        settings_phil,
+        f"output.experiments={out_expt}",
+        f"output.reflections={out_refl}",
+        # xia2's thread count: quicken scale's top-level nproc, not
+        # scaling_options.nproc (dials.scale's refinement block count).
+        f"nproc={reduction_params.nproc}",
+    ]
+    run_quicken(reduction_params.quicken, args, logfile)
+    expt_out = working_directory / out_expt
+    refl_out = working_directory / out_refl
+    if not (expt_out.is_file() and refl_out.is_file()):
+        raise RuntimeError(
+            f"quicken scale did not produce expected output files"
+            f" {out_expt} and {out_refl}"
+        )
+    return expt_out, refl_out
 
 
 def scale_against_reference(
@@ -638,6 +722,31 @@ def scale_against_reference(
             reduction_params.remove_filtered_reflections,
             reduction_params.partiality_threshold,
         )
+        if reduction_params.scaling_backend == "quicken":
+            out_expt, out_refl = f"{name}.expt", f"{name}.refl"
+            dials_logger.info(
+                f"Scaling with external program: {reduction_params.quicken} scale"
+            )
+            out_expt_path, out_refl_path = quicken_scale(
+                working_directory,
+                expts,
+                [table],
+                reduction_params,
+                out_expt,
+                out_refl,
+                reference=True,
+                # The batches may be scaled in parallel, in the same directory.
+                in_expt=f"input.{name}.expt",
+                in_refl=f"input.{name}.refl",
+                logfile=f"quicken.scale.{name}.log",
+            )
+            return ProgramResult(
+                out_expt_path,
+                out_refl_path,
+                working_directory / logfile,
+                None,
+                None,
+            )
         params, diff_phil = _extract_scaling_params_for_scale_against_reference(
             reduction_params, name
         )
@@ -781,6 +890,40 @@ def scale_on_batches(
                 all_expts.extend(expts)
                 tables.append(table)
         expts = all_expts
+        if reduction_params.scaling_backend == "quicken":
+            if name:
+                # Named, e.g. scaling in parallel batches: unique input names
+                # as the jobs all run in the same directory.
+                out_expt, out_refl = f"scaled.{name}.expt", f"scaled.{name}.refl"
+                in_expt, in_refl = f"input.{name}.expt", f"input.{name}.refl"
+                quicken_log = f"quicken.scale.{name}.log"
+            else:
+                out_expt, out_refl = "scaled.expt", "scaled.refl"
+                in_expt, in_refl = "input.expt", "input.refl"
+                quicken_log = "quicken.scale.log"
+            dials_logger.info(
+                f"Scaling with external program: {reduction_params.quicken} scale"
+            )
+            out_expt_path, out_refl_path = quicken_scale(
+                working_directory,
+                expts,
+                tables,
+                reduction_params,
+                out_expt,
+                out_refl,
+                final_scale=final_scale,
+                in_expt=in_expt,
+                in_refl=in_refl,
+                logfile=quicken_log,
+            )
+            return ProgramResult(
+                out_expt_path,
+                out_refl_path,
+                working_directory / logfile,
+                None,
+                None,
+                None,
+            )
         params, diff_phil = _extract_scaling_params(reduction_params, final_scale)
         dials_logger.info(
             "The following parameters have been modified:\n"
@@ -831,7 +974,9 @@ def _extract_cosym_params(reduction_params, index):
         output.reflections=processed_{index}.refl
         output.experiments=processed_{index}.expt
     """
+    # xia2 already runs cosym batches in parallel.
     extra_defaults = f"""
+        nproc=1
         min_i_mean_over_sigma_mean=0.5
         unit_cell_clustering.threshold=None
         lattice_symmetry_max_delta={reduction_params.lattice_symmetry_max_delta}
@@ -918,6 +1063,73 @@ def combined_files_for_batch(
     return expts, table
 
 
+def quicken_cosym(
+    working_directory: Path,
+    expts: ExperimentList,
+    table: flex.reflection_table,
+    reduction_params: ReductionParams,
+    out_expt: str,
+    out_refl: str,
+    d_min: float | None = None,
+    max_delta: float | None = None,
+    partiality_threshold: float | None = None,
+    space_group: str | None = None,
+    reference: Path | None = None,
+    in_expt: str = "input.expt",
+    in_refl: str = "input.refl",
+    logfile: str = "quicken.cosym.log",
+) -> tuple[Path, Path]:
+    """Run cosym by calling out to the external quicken program, instead of
+    running dials.cosym in-process. The combined input is written to
+    in_expt/in_refl in working_directory (which must be the current directory)
+    and quicken is asked to write the reindexed output to out_expt/out_refl.
+    Returns the paths of the output files that quicken produced. If cosym is
+    run in parallel, the input files should be named uniquely per job to avoid
+    clashes. d_min/max_delta/partiality_threshold/space_group, when not given,
+    come from reduction_params."""
+    if space_group is None:
+        space_group = reduction_params.space_group
+    if d_min is None:
+        d_min = reduction_params.d_min
+    if partiality_threshold is None:
+        partiality_threshold = reduction_params.partiality_threshold
+    if max_delta is None:
+        max_delta = reduction_params.lattice_symmetry_max_delta
+    expts.as_file(in_expt)
+    table.as_file(in_refl)
+    args = [
+        "cosym",
+        in_expt,
+        in_refl,
+        f"output.experiments={out_expt}",
+        f"output.reflections={out_refl}",
+        f"nproc={reduction_params.nproc}",
+    ]
+    if space_group:
+        args.append(f"space_group={space_group}")
+    if d_min:
+        args.append(f"d_min={d_min}")
+    if partiality_threshold is not None:
+        args.append(f"partiality_threshold={partiality_threshold}")
+    if max_delta is not None:
+        args.append(f"lattice_symmetry_max_delta={max_delta}")
+    if reference is not None:
+        args.append(f"reference={reference}")
+        args.append(f"reference_model.k_sol={reduction_params.reference_ksol}")
+        args.append(f"reference_model.b_sol={reduction_params.reference_bsol}")
+    if reduction_params.cosym_phil:
+        args.append(os.fspath(reduction_params.cosym_phil))
+    run_quicken(reduction_params.quicken, args, logfile)
+    expt_out = working_directory / out_expt
+    refl_out = working_directory / out_refl
+    if not (expt_out.is_file() and refl_out.is_file()):
+        raise RuntimeError(
+            f"quicken cosym did not produce expected output files"
+            f" {out_expt} and {out_refl}"
+        )
+    return expt_out, refl_out
+
+
 def individual_cosym(
     working_directory: Path,
     batch: ProcessingBatch,
@@ -946,6 +1158,35 @@ def individual_cosym(
             reduction_params.remove_filtered_reflections,
             reduction_params.partiality_threshold,
         )
+        if reduction_params.cosym_backend == "quicken":
+            out_expt, out_refl = f"processed_{index}.expt", f"processed_{index}.refl"
+            dials_logger.info(
+                f"Running cosym with external program: {reduction_params.quicken} cosym"
+            )
+            out_expt_path, out_refl_path = quicken_cosym(
+                working_directory,
+                expts,
+                table,
+                reduction_params,
+                out_expt,
+                out_refl,
+                # The batches are processed in parallel, in the same directory:
+                # use unique input names per batch to avoid clashes.
+                in_expt=f"input.{index}.expt",
+                in_refl=f"input.{index}.refl",
+                logfile=f"quicken.cosym.{index}.log",
+            )
+            n_crystals = len(load.experiment_list(out_expt_path, check_format=False))
+            xia2_logger.info(
+                f"Consistently indexed {n_crystals} crystals in data reduction batch {index + 1}"
+            )
+            return ProgramResult(
+                out_expt_path,
+                out_refl_path,
+                working_directory / logfile,
+                None,
+                None,
+            )
 
         tables = table.split_by_experiment_id()
         # now run cosym
@@ -1038,6 +1279,7 @@ def cosym_reindex(
     reference_ksol=0.35,
     reference_bsol=46.0,
     nproc: int = 1,
+    reduction_params: ReductionParams | None = None,
 ) -> list[ProcessingBatch]:
     """Reindex batches consistently with each other (or a reference) with cosym.
 
@@ -1052,6 +1294,48 @@ def cosym_reindex(
     logfile = "dials.cosym_reindex.log"
     filepairs = [fp for batch in batches_for_reindex for fp in batch.filepairs]
     first_expts = load.experiment_list(filepairs[0].expt, check_format=False)
+    if reduction_params is not None and reduction_params.cosym_backend == "quicken":
+        # quicken needs the whole dataset in memory as a single table
+        all_expts = ExperimentList([])
+        refls = []
+        for fp in filepairs:
+            _wrap_extend_expts(
+                all_expts, load.experiment_list(fp.expt, check_format=False)
+            )
+            refls.append(flex.reflection_table.from_file(fp.refl))
+        if len(refls) > 1:
+            all_table = flex.reflection_table.concat(refls)
+            all_table.reset_ids()
+        else:
+            all_table = refls[0]
+        out_expt, out_refl = "reindexed.expt", "reindexed.refl"
+        quicken_log = "quicken.cosym_reindex.log"
+        with (
+            run_in_directory(working_directory),
+            log_to_file(logfile),
+            record_step("cosym_reindex"),
+        ):
+            xia2_logger.info(
+                f"Running cosym with external program: {reduction_params.quicken} cosym"
+            )
+            out_expt_path, out_refl_path = quicken_cosym(
+                working_directory,
+                all_expts,
+                all_table,
+                reduction_params,
+                out_expt,
+                out_refl,
+                d_min=d_min,
+                max_delta=max_delta,
+                partiality_threshold=partiality_threshold,
+                space_group=str(first_expts[0].crystal.get_space_group().info()),
+                reference=reference,
+                logfile=quicken_log,
+            )
+        FileHandler.record_log_file(logfile.rstrip(".log"), working_directory / logfile)
+        outbatch = ProcessingBatch()
+        outbatch.add_filepair(FilePair(out_expt_path, out_refl_path))
+        return [outbatch]
     params.space_group = first_expts[0].crystal.get_space_group().info()
     params.lattice_symmetry_max_delta = max_delta
     params.partiality_threshold = partiality_threshold
@@ -1136,9 +1420,10 @@ def parallel_cosym(
                     FileHandler.record_log_file(
                         result.logfile.name.rstrip(".log"), result.logfile
                     )
-                    FileHandler.record_html_file(
-                        result.htmlfile.name.rstrip(".html"), result.htmlfile
-                    )
+                    if result.htmlfile:  # not produced when using quicken
+                        FileHandler.record_html_file(
+                            result.htmlfile.name.rstrip(".html"), result.htmlfile
+                        )
 
     sys.stdout = sys.__stdout__  # restore printing
     return reindexed_results
