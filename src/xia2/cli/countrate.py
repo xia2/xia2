@@ -6,6 +6,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import textwrap
 import time
 import traceback
 
@@ -17,6 +18,7 @@ from dials.util.options import ArgumentParser
 import xia2.Handlers.Streams
 from xia2.Applications.xia2_main import write_citations
 from xia2.Handlers.Citations import Citations
+from xia2.Handlers.Streams import banner
 
 logger = logging.getLogger("xia2.cli.countrate")
 
@@ -200,8 +202,11 @@ def run_dials_countrate(
         ),
     ]
     result = run_dials_command(countrate_cmd, working_dir)
-    # Blank lines separate the dials.countrate output from the xia2 logging
-    logger.info(f"\n{result.stdout.strip()}\n")
+    # Set the dials.countrate output apart from the xia2 logging, so it is clear
+    # that it is the output of the step that has just completed
+    logger.info("\n" + banner("dials.countrate output"))
+    logger.info(textwrap.indent(result.stdout.strip(), "  "))
+    logger.info(banner("") + "\n")
 
 
 def set_input_from_unhandled(params, unhandled: list[str]) -> None:
