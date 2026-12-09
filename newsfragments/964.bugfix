@@ -1,0 +1,1 @@
+``xia2.ssx_reduce``: Reindexing batches consistently (after ``dials.cosym`` on each batch) now reads and writes one batch at a time, in parallel over ``nproc`` processes, instead of loading every batch's reflections into one process. Its memory use no longer grows with the size of the dataset. The output is unchanged.

@@ -1037,20 +1037,22 @@ def cosym_reindex(
     reference=None,
     reference_ksol=0.35,
     reference_bsol=46.0,
+    nproc: int = 1,
 ) -> list[ProcessingBatch]:
+    """Reindex batches consistently with each other (or a reference) with cosym.
+
+    The batches' reflection tables are streamed, not loaded together, so memory
+    use is about nproc batches rather than the whole dataset.
+    """
     Citations.cite("dials.cosym")
     from dials.command_line.cosym import phil_scope as cosym_scope
 
-    expts = []
-    refls = []
     params = cosym_scope.extract()
 
     logfile = "dials.cosym_reindex.log"
-    for batch in batches_for_reindex:
-        for filepair in batch.filepairs:
-            expts.append(load.experiment_list(filepair.expt, check_format=False))
-            refls.append(flex.reflection_table.from_file(filepair.refl))
-    params.space_group = expts[0][0].crystal.get_space_group().info()
+    filepairs = [fp for batch in batches_for_reindex for fp in batch.filepairs]
+    first_expts = load.experiment_list(filepairs[0].expt, check_format=False)
+    params.space_group = first_expts[0].crystal.get_space_group().info()
     params.lattice_symmetry_max_delta = max_delta
     params.partiality_threshold = partiality_threshold
     params.min_i_mean_over_sigma_mean = 0.5
@@ -1071,7 +1073,7 @@ def cosym_reindex(
         record_step("cosym_reindex"),
     ):
         sys.stdout = devnull  # block printing from cosym
-        cosym_instance = BatchCosym(expts, refls, params)
+        cosym_instance = BatchCosym(filepairs, params, nproc=nproc)
         register_default_cosym_observers(cosym_instance)
         cosym_instance.run()
     sys.stdout = sys.__stdout__
