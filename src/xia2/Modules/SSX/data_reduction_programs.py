@@ -1083,9 +1083,10 @@ def quicken_scale_inputs(
     load_for_scaling selects it. A pair used whole (ids None) is passed on as
     it is; a selected one is written to {stem}.{i}.expt/.refl in the current
     directory. quicken scale reads the pairs in order, as dials.scale takes the
-    list of tables (one original_index per table), so nothing is concatenated
-    in Python (reflection_table.concat reallocates every column per table, so
-    is quadratic in the number of tables). The writing runs on nproc
+    list of tables, so nothing is concatenated in Python: the reset_ids() a
+    concatenated table needs scans the whole id column once per experiment,
+    which is quadratic in the size of the data (about 10 minutes for 21,160
+    crystals and 20M rows). The writing runs on nproc
     processes, unless parallel is False or this is not the main process
     (scale_parallel_batches already runs one batch per worker)."""
     tasks = [
