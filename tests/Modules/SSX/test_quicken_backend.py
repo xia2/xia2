@@ -156,8 +156,8 @@ def _settings(path):
 
 def test_quicken_scale_arguments(tmp_path, monkeypatch):
     """The scaling stage calls out to the external program instead of scaling
-    in-process, passing the combined input and dials.scale's settings as PHIL
-    files, and reads back the scaled output it produces."""
+    in-process, passing the input pairs in order and dials.scale's settings as
+    PHIL files, and reads back the scaled output it produces."""
     monkeypatch.chdir(tmp_path)
     calls = []
 
@@ -170,17 +170,22 @@ def test_quicken_scale_arguments(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(dip.subprocess, "run", fake_run)
-    elist, table = _minimal_expts_and_table()
+    inputs = [
+        FilePair(tmp_path / "a.expt", tmp_path / "a.refl"),
+        FilePair(tmp_path / "b.expt", tmp_path / "b.refl"),
+    ]
     params = _quicken_params(d_min=1.8, anomalous=True)
     out_expt, out_refl = drp.quicken_scale(
-        tmp_path, elist, [table], params, "scaled.expt", "scaled.refl"
+        tmp_path, inputs, params, "scaled.expt", "scaled.refl"
     )
     cmd = calls[0]
     assert cmd == [
         "quicken",
         "scale",
-        "input.expt",
-        "input.refl",
+        str(tmp_path / "a.expt"),
+        str(tmp_path / "a.refl"),
+        str(tmp_path / "b.expt"),
+        str(tmp_path / "b.refl"),
         "input.defaults.phil",
         "input.xia2.phil",
         "output.experiments=scaled.expt",
@@ -206,9 +211,7 @@ def test_quicken_scale_arguments(tmp_path, monkeypatch):
     assert (
         drp.scaling_phil_scope.fetch_diff(source=working).as_str() == diff_phil.as_str()
     )
-    # the combined input was written and the scaled output is what quicken made
-    assert (tmp_path / "input.expt").is_file()
-    assert (tmp_path / "input.refl").is_file()
+    # the scaled output is what quicken made
     assert out_expt == tmp_path / "scaled.expt"
     assert out_refl == tmp_path / "scaled.refl"
     assert (tmp_path / "quicken.scale.log").is_file()
@@ -233,20 +236,17 @@ def test_quicken_scale_with_reference(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(dip.subprocess, "run", fake_run)
-    elist, table = _minimal_expts_and_table()
     user_phil = tmp_path / "user.phil"
     user_phil.write_text("scaling_options.outlier_zmax=6\n")
     params = _quicken_params(reference=tmp_path / "model.mtz", scaling_phil=user_phil)
     drp.quicken_scale(
         tmp_path,
-        elist,
-        [table],
+        [FilePair(tmp_path / "input.batch.0.expt", tmp_path / "input.batch.0.refl")],
         params,
         "batch.expt",
         "batch.refl",
         reference=True,
-        in_expt="input.batch.expt",
-        in_refl="input.batch.refl",
+        stem="input.batch",
     )
     cmd = calls[0]
     assert cmd[4:7] == [
@@ -273,10 +273,10 @@ def test_quicken_scale_missing_output(tmp_path, monkeypatch):
         "run",
         lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, "", ""),
     )
-    elist, table = _minimal_expts_and_table()
+    inputs = [FilePair(tmp_path / "a.expt", tmp_path / "a.refl")]
     with pytest.raises(RuntimeError, match="did not produce expected output"):
         drp.quicken_scale(
-            tmp_path, elist, [table], _quicken_params(), "scaled.expt", "scaled.refl"
+            tmp_path, inputs, _quicken_params(), "scaled.expt", "scaled.refl"
         )
 
 
@@ -288,10 +288,10 @@ def test_quicken_scale_failure_is_reported(tmp_path, monkeypatch):
         "run",
         lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 1, "", "ERROR bad input"),
     )
-    elist, table = _minimal_expts_and_table()
+    inputs = [FilePair(tmp_path / "a.expt", tmp_path / "a.refl")]
     with pytest.raises(RuntimeError, match="bad input"):
         drp.quicken_scale(
-            tmp_path, elist, [table], _quicken_params(), "scaled.expt", "scaled.refl"
+            tmp_path, inputs, _quicken_params(), "scaled.expt", "scaled.refl"
         )
 
 
@@ -600,4 +600,62 @@ def test_scale_on_batches_uses_quicken(tmp_path, monkeypatch):
     assert (workdir / "quicken.scale.log").is_file()
     # other subprocess calls (e.g. dials_version) may have happened; find quicken
     cmd = next(c for c in calls if len(c) > 1 and c[1] == "scale")
-    assert cmd[:4] == ["quicken", "scale", "input.expt", "input.refl"]
+    # a pair used whole is passed to quicken as it is, not rewritten
+    assert cmd[:4] == ["quicken", "scale", str(in_expt), str(in_refl)]
+    assert not (workdir / "input.0.refl").exists()
+
+
+def _two_crystal_pair(tmp_path, name):
+    """A file pair holding two crystals ("a", "b"), each with an integrated-sum
+    row of partiality 0.9, one of partiality 0.1 and one not integrated."""
+    elist, _ = _minimal_expts_and_table()
+    second = Experiment(
+        identifier="b",
+        beam=elist[0].beam,
+        scan=elist[0].scan,
+        crystal=elist[0].crystal,
+    )
+    elist[0].identifier = "a"
+    elist.append(second)
+    table = flex.reflection_table()
+    table["id"] = flex.int([0, 0, 0, 1, 1, 1])
+    table["miller_index"] = flex.miller_index([(1, 0, 0), (0, 1, 0), (0, 0, 1)] * 2)
+    table["partiality"] = flex.double([0.9, 0.1, 0.9] * 2)
+    table["flags"] = flex.size_t(6, 0)
+    integrated = flex.bool([True, True, False] * 2)
+    table.set_flags(integrated, table.flags.integrated_sum)
+    table.experiment_identifiers()[0] = "a"
+    table.experiment_identifiers()[1] = "b"
+    fp = FilePair(tmp_path / f"{name}.expt", tmp_path / f"{name}.refl")
+    elist.as_file(fp.expt)
+    table.as_file(fp.refl)
+    return fp
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_quicken_scale_inputs(tmp_path, monkeypatch, parallel):
+    """quicken's inputs are the source pairs in order: a pair used whole as it
+    is, a selected pair written with its good crystals and only integrated-sum
+    rows above the partiality threshold, and a pair left empty dropped."""
+    monkeypatch.chdir(tmp_path)
+    whole = _two_crystal_pair(tmp_path, "whole")
+    selected = _two_crystal_pair(tmp_path, "selected")
+    emptied = _two_crystal_pair(tmp_path, "emptied")
+    params = _quicken_params(remove_filtered_reflections=True)
+    inputs = drp.quicken_scale_inputs(
+        [(whole, None), (selected, {"b"}), (emptied, set())],
+        params,
+        "input",
+        parallel=parallel,
+    )
+    assert inputs[0] is whole
+    assert [(fp.expt, fp.refl) for fp in inputs[1:]] == [
+        ((tmp_path / "input.1.expt").resolve(), (tmp_path / "input.1.refl").resolve())
+    ]
+    assert not (tmp_path / "input.2.expt").exists()
+    elist = ExperimentList.from_file(inputs[1].expt, check_format=False)
+    assert list(elist.identifiers()) == ["b"]
+    table = flex.reflection_table.from_file(inputs[1].refl)
+    assert list(table["id"]) == [0]
+    assert list(table["miller_index"]) == [(1, 0, 0)]
+    assert dict(table.experiment_identifiers()) == {0: "b"}

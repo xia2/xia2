@@ -494,10 +494,16 @@ class BaseDataReduction:
             merge_wds = {"merged": self._data_reduction_wd / "merge" / "all"}
             if not Path(merge_wds["merged"]).is_dir():
                 Path.mkdir(merge_wds["merged"])
-            # NB at this point, data could be already grouped and filtered or still scaled output
-            merge_input = apply_scaled_array_to_all_files(
-                merge_wds["merged"], scaled_results, self._reduction_params
-            )
+            if self._reduction_params.merge_backend == "quicken":
+                # quicken merge reads the files as they are (scaled output or
+                # earlier group tables) and applies the same filter, best-cell d
+                # and d_min as the group tables would, so none are written.
+                merge_input = {"merged": list(scaled_results)}
+            else:
+                # NB at this point, data could be already grouped and filtered or still scaled output
+                merge_input = apply_scaled_array_to_all_files(
+                    merge_wds["merged"], scaled_results, self._reduction_params
+                )
         if self._reduction_params.merge_backend == "quicken":
             self._merge_with_quicken(merge_input, merge_wds, best_unit_cell)
             return

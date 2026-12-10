@@ -6,6 +6,7 @@ import functools
 import json
 import logging
 import math
+import multiprocessing
 import os
 import random
 import re
@@ -644,46 +645,35 @@ class ProgramResult:
 
 def quicken_scale(
     working_directory: Path,
-    expts: ExperimentList,
-    tables: list[flex.reflection_table],
+    inputs: list[FilePair],
     reduction_params: ReductionParams,
     out_expt: str,
     out_refl: str,
     final_scale: bool = False,
     reference: bool = False,
-    in_expt: str = "input.expt",
-    in_refl: str = "input.refl",
+    stem: str = "input",
     logfile: str = "quicken.scale.log",
 ) -> tuple[Path, Path]:
     """Scale by calling out to the external quicken program, instead of running
-    dials.scale in-process. The combined input is written to in_expt/in_refl in
-    working_directory (which must be the current directory) and quicken is asked
-    to write the scaled output to out_expt/out_refl. Returns the paths of the
-    scaled output files that quicken produced. If scaling is run in parallel,
-    the input files should be named uniquely per job to avoid clashes.
+    dials.scale in-process. quicken scale reads the input pairs (from
+    quicken_scale_inputs) and writes the scaled output to out_expt/out_refl in
+    working_directory (which must be the current directory). Returns the paths
+    of the scaled output files that quicken produced. If scaling is run in
+    parallel, stem should be unique per job to avoid clashes.
 
     quicken is given the same settings as dials.scale (_scaling_phil), as PHIL
-    files next to the input, so it refuses any it does not implement."""
-    if len(tables) > 1:
-        table = flex.reflection_table.concat(tables)
-        table.reset_ids()
-    else:
-        table = tables[0]
-    expts.as_file(in_expt)
-    table.as_file(in_refl)
+    files {stem}.defaults.phil and {stem}.xia2.phil, so it refuses any it does
+    not implement."""
     extra_defaults, xia2_phil = _scaling_phil(
         reduction_params, final_scale, reference=reference
     )
-    stem = Path(in_expt).stem
     defaults_phil, settings_phil = f"{stem}.defaults.phil", f"{stem}.xia2.phil"
     Path(defaults_phil).write_text(extra_defaults)
     Path(settings_phil).write_text(xia2_phil)
-    args = [
-        "scale",
-        in_expt,
-        in_refl,
-        defaults_phil,
-    ]
+    args = ["scale"]
+    for fp in inputs:
+        args += [os.fspath(fp.expt), os.fspath(fp.refl)]
+    args.append(defaults_phil)
     if reduction_params.scaling_phil:
         args.append(os.fspath(reduction_params.scaling_phil))
     args += [
@@ -717,27 +707,29 @@ def scale_against_reference(
         # Setup scaling
         # expts = load.experiment_list(files.expt, check_format=False)
         # table = flex.reflection_table.from_file(files.refl)
-        expts, table = combined_files_for_batch(
-            batch,
-            reduction_params.remove_filtered_reflections,
-            reduction_params.partiality_threshold,
-        )
         if reduction_params.scaling_backend == "quicken":
             out_expt, out_refl = f"{name}.expt", f"{name}.refl"
             dials_logger.info(
                 f"Scaling with external program: {reduction_params.quicken} scale"
             )
+            # The batches may be scaled in parallel, in the same directory.
+            stem = f"input.{name}"
+            inputs = quicken_scale_inputs(
+                [
+                    (fp, batch.filepair_to_good_identifiers.get(fp))
+                    for fp in batch.filepairs
+                ],
+                reduction_params,
+                stem,
+            )
             out_expt_path, out_refl_path = quicken_scale(
                 working_directory,
-                expts,
-                [table],
+                inputs,
                 reduction_params,
                 out_expt,
                 out_refl,
                 reference=True,
-                # The batches may be scaled in parallel, in the same directory.
-                in_expt=f"input.{name}.expt",
-                in_refl=f"input.{name}.refl",
+                stem=stem,
                 logfile=f"quicken.scale.{name}.log",
             )
             return ProgramResult(
@@ -747,6 +739,11 @@ def scale_against_reference(
                 None,
                 None,
             )
+        expts, table = combined_files_for_batch(
+            batch,
+            reduction_params.remove_filtered_reflections,
+            reduction_params.partiality_threshold,
+        )
         params, diff_phil = _extract_scaling_params_for_scale_against_reference(
             reduction_params, name
         )
@@ -857,63 +854,35 @@ def scale_on_batches(
     ):
         # Setup scaling
         input_ = ""
-
-        all_expts = ExperimentList([])
-        tables = []
-        for batch in batches_to_scale:
-            for fp in batch.filepairs:
-                table = flex.reflection_table.from_file(fp.refl)
-                expts = load.experiment_list(fp.expt, check_format=False)
-                if fp in batch.filepair_to_good_identifiers:
-                    ids = batch.filepair_to_good_identifiers[fp]
-                    if len(ids) < len(expts):
-                        expts.select_on_experiment_identifiers(list(ids))
-                        table = table.select_on_experiment_identifiers(list(ids))
-                        table.reset_ids()
-                    # Do some filtering to reduce the table size (typically by over half)
-                    if reduction_params.remove_filtered_reflections:
-                        sel = table.get_flags(table.flags.integrated_sum)
-                        if (
-                            "partiality" in table
-                        ):  # Not the case for stills (not ellipsoid) integration algorithm
-                            sel &= (
-                                table["partiality"]
-                                > reduction_params.partiality_threshold
-                            )
-                        table = table.select(sel)
-                        if len(set(table["id"])) != len(ids):
-                            table.clean_experiment_identifiers_map()
-                            table.reset_ids()
-                            expts.select_on_experiment_identifiers(
-                                list(table.experiment_identifiers().values())
-                            )
-                all_expts.extend(expts)
-                tables.append(table)
-        expts = all_expts
         if reduction_params.scaling_backend == "quicken":
             if name:
                 # Named, e.g. scaling in parallel batches: unique input names
                 # as the jobs all run in the same directory.
                 out_expt, out_refl = f"scaled.{name}.expt", f"scaled.{name}.refl"
-                in_expt, in_refl = f"input.{name}.expt", f"input.{name}.refl"
-                quicken_log = f"quicken.scale.{name}.log"
+                stem, quicken_log = f"input.{name}", f"quicken.scale.{name}.log"
             else:
                 out_expt, out_refl = "scaled.expt", "scaled.refl"
-                in_expt, in_refl = "input.expt", "input.refl"
-                quicken_log = "quicken.scale.log"
+                stem, quicken_log = "input", "quicken.scale.log"
             dials_logger.info(
                 f"Scaling with external program: {reduction_params.quicken} scale"
             )
+            inputs = quicken_scale_inputs(
+                [
+                    (fp, batch.filepair_to_good_identifiers.get(fp))
+                    for batch in batches_to_scale
+                    for fp in batch.filepairs
+                ],
+                reduction_params,
+                stem,
+            )
             out_expt_path, out_refl_path = quicken_scale(
                 working_directory,
-                expts,
-                tables,
+                inputs,
                 reduction_params,
                 out_expt,
                 out_refl,
                 final_scale=final_scale,
-                in_expt=in_expt,
-                in_refl=in_refl,
+                stem=stem,
                 logfile=quicken_log,
             )
             return ProgramResult(
@@ -924,6 +893,19 @@ def scale_on_batches(
                 None,
                 None,
             )
+        all_expts = ExperimentList([])
+        tables = []
+        for batch in batches_to_scale:
+            for fp in batch.filepairs:
+                expts, table = load_for_scaling(
+                    fp,
+                    batch.filepair_to_good_identifiers.get(fp),
+                    reduction_params.remove_filtered_reflections,
+                    reduction_params.partiality_threshold,
+                )
+                all_expts.extend(expts)
+                tables.append(table)
+        expts = all_expts
         params, diff_phil = _extract_scaling_params(reduction_params, final_scale)
         dials_logger.info(
             "The following parameters have been modified:\n"
@@ -1022,34 +1004,52 @@ def _extract_cosym_params(reduction_params, index):
     return cosym_params, diff_phil
 
 
+def load_for_scaling(
+    fp: FilePair,
+    ids,
+    remove_filtered_reflections: bool,
+    partiality_threshold: float = 0.25,
+) -> tuple[ExperimentList, flex.reflection_table]:
+    """One file pair as scaling takes it. With ids (the good identifiers of the
+    pair, None if the pair is used whole): select them, then, if
+    remove_filtered_reflections, keep only integrated-sum rows with partiality
+    above the threshold, dropping crystals left without rows."""
+    table = flex.reflection_table.from_file(fp.refl)
+    expts = load.experiment_list(fp.expt, check_format=False)
+    if ids is not None:
+        if len(ids) < len(expts):
+            expts.select_on_experiment_identifiers(list(ids))
+            table = table.select_on_experiment_identifiers(list(ids))
+            table.reset_ids()
+        # Do some filtering to reduce the table size (typically by over half)
+        if remove_filtered_reflections:
+            sel = table.get_flags(table.flags.integrated_sum)
+            if (
+                "partiality" in table
+            ):  # Not the case for stills (not ellipsoid) integration algorithm
+                sel &= table["partiality"] > partiality_threshold
+            table = table.select(sel)
+            if len(set(table["id"])) != len(ids):
+                table.clean_experiment_identifiers_map()
+                table.reset_ids()
+                expts.select_on_experiment_identifiers(
+                    list(table.experiment_identifiers().values())
+                )
+    return expts, table
+
+
 def combined_files_for_batch(
     batch, remove_filtered_reflections, partiality_threshold=0.25
 ):
     all_expts = ExperimentList([])
     tables = []
     for fp in batch.filepairs:
-        table = flex.reflection_table.from_file(fp.refl)
-        expts = load.experiment_list(fp.expt, check_format=False)
-        if fp in batch.filepair_to_good_identifiers:
-            ids = batch.filepair_to_good_identifiers[fp]
-            if len(ids) < len(expts):
-                expts.select_on_experiment_identifiers(list(ids))
-                table = table.select_on_experiment_identifiers(list(ids))
-                table.reset_ids()
-            # Do some filtering to reduce the table size (typically by over half)
-            if remove_filtered_reflections:
-                sel = table.get_flags(table.flags.integrated_sum)
-                if (
-                    "partiality" in table
-                ):  # Not the case for stills (not ellipsoid) integration algorithm
-                    sel &= table["partiality"] > partiality_threshold
-                table = table.select(sel)
-                if len(set(table["id"])) != len(ids):
-                    table.clean_experiment_identifiers_map()
-                    table.reset_ids()
-                    expts.select_on_experiment_identifiers(
-                        list(table.experiment_identifiers().values())
-                    )
+        expts, table = load_for_scaling(
+            fp,
+            batch.filepair_to_good_identifiers.get(fp),
+            remove_filtered_reflections,
+            partiality_threshold,
+        )
         all_expts.extend(expts)
         tables.append(table)
     if len(tables) > 1:
@@ -1059,6 +1059,70 @@ def combined_files_for_batch(
         table = tables[0]
     expts = all_expts
     return expts, table
+
+
+def _write_quicken_input(task) -> FilePair | None:
+    fp, ids, remove_filtered_reflections, partiality_threshold, expt, refl = task
+    expts, table = load_for_scaling(
+        fp, ids, remove_filtered_reflections, partiality_threshold
+    )
+    if not expts:
+        return None
+    expts.as_file(expt)
+    table.as_file(refl)
+    return FilePair(Path(expt).resolve(), Path(refl).resolve())
+
+
+def quicken_scale_inputs(
+    sources: list[tuple[FilePair, Any]],
+    reduction_params: ReductionParams,
+    stem: str,
+    parallel: bool = True,
+) -> list[FilePair]:
+    """The input pairs for quicken scale, in order: each source file pair as
+    load_for_scaling selects it. A pair used whole (ids None) is passed on as
+    it is; a selected one is written to {stem}.{i}.expt/.refl in the current
+    directory. quicken scale reads the pairs in order, as dials.scale takes the
+    list of tables (one original_index per table), so nothing is concatenated
+    in Python (reflection_table.concat reallocates every column per table, so
+    is quadratic in the number of tables). The writing runs on nproc
+    processes, unless parallel is False or this is not the main process
+    (scale_parallel_batches already runs one batch per worker)."""
+    tasks = [
+        (
+            fp,
+            ids,
+            reduction_params.remove_filtered_reflections,
+            reduction_params.partiality_threshold,
+            f"{stem}.{i}.expt",
+            f"{stem}.{i}.refl",
+        )
+        for i, (fp, ids) in enumerate(sources)
+    ]
+    to_write = [t for t in tasks if t[1] is not None]
+    nproc = min(reduction_params.nproc, len(to_write))
+    if (
+        parallel
+        and nproc > 1
+        and multiprocessing.current_process().name == "MainProcess"
+    ):
+        with concurrent.futures.ProcessPoolExecutor(max_workers=nproc) as pool:
+            written = dict(
+                zip(
+                    (t[4] for t in to_write),
+                    pool.map(_write_quicken_input, to_write),
+                )
+            )
+    else:
+        written = {t[4]: _write_quicken_input(t) for t in to_write}
+    inputs = []
+    for t in tasks:
+        fp = t[0] if t[1] is None else written[t[4]]
+        if fp is not None:
+            inputs.append(fp)
+    if not inputs:
+        raise ValueError("No data to scale")
+    return inputs
 
 
 def quicken_cosym(
