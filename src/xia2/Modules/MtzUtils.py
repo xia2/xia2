@@ -190,13 +190,19 @@ def merge_wavelength_files(hklin_dict, hklout):
             combined = iotbx.mtz.object()
             combined.set_title(mtz_in.title())
             combined.set_space_group_info(mtz_in.space_group_info())
+            # set_space_group_info writes the name without spaces (P3121); keep
+            # the input's CCP4-style name (P 31 2 1), as cad does
+            combined.set_space_group_name(mtz_in.space_group_name())
             # as CCP4 cad would, with an HKL_base crystal for the indices
             hkl_base = combined.add_crystal(
                 name="HKL_base",
                 project_name="HKL_base",
                 unit_cell=source_crystal.unit_cell(),
             )
-            hkl_base.add_dataset(name="HKL_base", wavelength=0)
+            hkl_base_dataset = hkl_base.add_dataset(name="HKL_base", wavelength=0)
+            # iotbx adds the H, K, L columns to whichever dataset receives the
+            # first column, so create them in HKL_base first, as cad does
+            hkl_base_dataset.initialize_hkl_columns()
             crystal = combined.add_crystal(
                 name=source_crystal.name(),
                 project_name=source_crystal.project_name(),

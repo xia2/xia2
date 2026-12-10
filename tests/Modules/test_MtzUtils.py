@@ -36,6 +36,8 @@ def _make_merged_mtz(path, dataset_name, wavelength, d_min, fraction=1.0):
         column_root_label="DANO",
         column_types="DQ",
     )
+    # the CCP4-style space group name, as in xia2's per-wavelength files
+    mtz_dataset.mtz_object().set_space_group_name("P 21 21 21")
     mtz_dataset.mtz_object().write(str(path))
     return str(path)
 
@@ -117,6 +119,11 @@ def test_merge_wavelength_files(tmp_path):
 
     mtz_obj = iotbx.mtz.object(str(hklout))
     assert mtz_obj.crystals()[0].name() == "HKL_base"
+    # as with cad, the indices are in HKL_base and nowhere else
+    (hkl_base_dataset,) = mtz_obj.crystals()[0].datasets()
+    assert [c.label() for c in hkl_base_dataset.columns()] == ["H", "K", "L"]
+    assert [c.label() for c in mtz_obj.columns() if c.type() == "H"] == ["H", "K", "L"]
+    assert mtz_obj.space_group_name() == "P 21 21 21"
     crystal = mtz_obj.crystals()[1]
     assert (crystal.project_name(), crystal.name()) == ("foo", "bar")
     datasets = {d.name(): d for d in crystal.datasets()}
