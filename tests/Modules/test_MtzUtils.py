@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import gemmi
 import iotbx.mtz
+import numpy as np
 import pytest
 from cctbx import crystal, miller
 from cctbx.array_family import flex
@@ -38,6 +40,7 @@ def _make_merged_mtz(path, dataset_name, wavelength, d_min, fraction=1.0):
     )
     # the CCP4-style space group name, as in xia2's per-wavelength files
     mtz_dataset.mtz_object().set_space_group_name("P 21 21 21")
+    mtz_dataset.mtz_object().add_history(f"history of {dataset_name}")
     mtz_dataset.mtz_object().write(str(path))
     return str(path)
 
@@ -77,6 +80,34 @@ def test_add_free_flags(tmp_path):
 
     with pytest.raises(RuntimeError, match="already contains a FreeR_flag"):
         MtzUtils.add_free_flags(str(hklout), str(tmp_path / "again.mtz"))
+
+
+def test_add_free_flags_updates_column_ranges(tmp_path):
+    """The column ranges in the header are correct, even if they were wrong in
+    the input file, as CCP4 freerflag would make them."""
+    hklin = _make_merged_mtz(tmp_path / "scaled.mtz", "NATIVE", 0.98, 2.0)
+    # Add a column to an MTZ object read from file, in reverse order: iotbx
+    # then leaves a wrong range in the header (as for F from French-Wilson)
+    mtz_obj = iotbx.mtz.object(hklin)
+    intensities = [
+        ma for ma in mtz_obj.as_miller_arrays() if ma.info().labels[0] == "IMEAN"
+    ][0]
+    reverse = flex.size_t(range(intensities.size() - 1, -1, -1))
+    dataset = mtz_obj.crystals()[1].datasets()[0]
+    dataset.add_miller_array(
+        intensities.select(reverse).customized_copy(sigmas=None),
+        column_root_label="X",
+    )
+    mtz_obj.write(str(tmp_path / "stale.mtz"))
+    stale = gemmi.read_mtz_file(str(tmp_path / "stale.mtz")).column_with_label("X")
+    assert stale.min_value != pytest.approx(float(np.nanmin(np.asarray(stale))))
+
+    hklout = tmp_path / "free.mtz"
+    MtzUtils.add_free_flags(str(tmp_path / "stale.mtz"), str(hklout))
+    for column in gemmi.read_mtz_file(str(hklout)).columns:
+        values = np.asarray(column)
+        assert column.min_value == pytest.approx(float(np.nanmin(values)))
+        assert column.max_value == pytest.approx(float(np.nanmax(values)))
 
 
 def test_copy_free_flags(tmp_path):
@@ -154,3 +185,56 @@ def test_merge_wavelength_files(tmp_path):
         assert actual.size() == expected.size()
         expected, actual = expected.common_sets(actual)
         assert actual.data() == pytest.approx(expected.data(), abs=1e-3)
+
+    # as with cad, the reflections are sorted by H, K, L, and the sort order
+    # is recorded in the header (iotbx cannot read it, so use gemmi)
+    mtz = gemmi.read_mtz_file(str(hklout))
+    assert list(mtz.sort_order) == [1, 2, 3, 0, 0]
+    hkl = [tuple(h) for h in np.array(mtz.make_miller_array())]
+    assert hkl == sorted(hkl)
+
+    # the history of the input files is kept
+    history = [line.strip() for line in mtz_obj.history()]
+    assert "history of WAVE1" in history
+    assert "history of WAVE2" in history
+
+
+def test_merge_wavelength_files_fills_centric_minus_columns(tmp_path):
+    """As cad does, for centric reflections set the (-) columns to the (+)
+    values (centric reflections only have I(+), F(+) in the input files)."""
+    path = _make_merged_mtz(tmp_path / "w1.mtz", "WAVE1", 0.97, 2.0)
+    hklout = tmp_path / "merged.mtz"
+    MtzUtils.merge_wavelength_files({"WAVE1": path}, str(hklout))
+
+    input_mtz = gemmi.read_mtz_file(path)
+    output_mtz = gemmi.read_mtz_file(str(hklout))
+    ops = output_mtz.spacegroup.operations()
+    hkl = np.array(output_mtz.make_miller_array())
+    centric = np.array([ops.is_reflection_centric(list(h)) for h in hkl])
+    assert centric.any() and not centric.all()
+
+    def column(mtz, label):
+        return np.asarray(mtz.column_with_label(label))
+
+    # in the input, centric reflections have no (-) values
+    input_hkl = np.array(input_mtz.make_miller_array())
+    input_centric = np.array([ops.is_reflection_centric(list(h)) for h in input_hkl])
+    assert np.isnan(column(input_mtz, "I(-)")[input_centric]).all()
+
+    for minus, plus in (
+        ("I(-)", "I(+)"),
+        ("SIGI(-)", "SIGI(+)"),
+        ("F(-)", "F(+)"),
+        ("SIGF(-)", "SIGF(+)"),
+    ):
+        out_minus = column(output_mtz, f"{minus}_WAVE1")
+        out_plus = column(output_mtz, f"{plus}_WAVE1")
+        has_plus = centric & ~np.isnan(out_plus)
+        assert has_plus.any()
+        assert out_minus[has_plus] == pytest.approx(out_plus[has_plus])
+        # acentric (-) values are unchanged
+        input_index = {tuple(h): i for i, h in enumerate(input_hkl)}
+        sel = np.array([input_index[tuple(h)] for h in hkl[~centric]])
+        np.testing.assert_array_equal(
+            out_minus[~centric], column(input_mtz, minus)[sel]
+        )

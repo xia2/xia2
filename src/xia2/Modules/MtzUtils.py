@@ -3,8 +3,10 @@ from __future__ import annotations
 import logging
 import os
 
+import gemmi
 import iotbx.mtz
 from cctbx import miller, r_free_utils, sgtbx
+from scitbx.array_family import flex
 
 from xia2.lib.SymmetryLib import clean_reindex_operator
 
@@ -81,6 +83,21 @@ def _generate_ccp4_free_flags(miller_set, free_fraction):
     )
 
 
+def _update_column_ranges(mtz_obj):
+    """Recalculate the column minimum and maximum values in the MTZ header.
+
+    CMtz resets a column's range when reflection 1 is written, then keeps a
+    running min/max, but iotbx writes the values of a newly added column in
+    the order of the Miller array, not the file. Ranges in a file written by
+    iotbx can then be wrong (e.g. F and SIGF from French-Wilson). Rewrite every
+    column in file order, with missing values as NaN, which CMtz ignores.
+    """
+    rows = flex.int_range(mtz_obj.n_reflections())
+    for column in mtz_obj.columns():
+        values = column.extract_values_and_selection_valid(float("nan")).values
+        column.set_reals(mtz_reflection_indices=rows, data=values.as_double())
+
+
 def _write_free_flags(mtz_obj, flags, hklout, history):
     # CCP4 freerflag puts FreeR_flag in the HKL_base dataset
     crystals = mtz_obj.crystals()
@@ -89,6 +106,7 @@ def _write_free_flags(mtz_obj, flags, hklout, history):
     else:
         dataset = _first_dataset(mtz_obj)
     dataset.add_miller_array(flags, column_root_label="FreeR_flag")
+    _update_column_ranges(mtz_obj)
     mtz_obj.add_history(history)
     mtz_obj.write(hklout)
 
@@ -176,12 +194,31 @@ def copy_free_flags(freein, hklin, hklout):
     return hklout
 
 
+def _fill_centric_minus_columns(columns, centric):
+    """For centric reflections, set the F(-), SIGF(-), I(-) and SIGI(-) columns
+    (types G, L, K, M) to the (+) values where only those are present, as CCP4
+    cad does. columns maps labels to (type, values, selection_valid)."""
+    for label, (column_type, values, valid) in columns.items():
+        plus_label = label.replace("(-)", "(+)")
+        if column_type not in ("G", "L", "K", "M") or plus_label == label:
+            continue
+        if plus_label not in columns:
+            continue
+        _, plus_values, plus_valid = columns[plus_label]
+        fill = centric & ~valid & plus_valid
+        values.set_selected(fill, plus_values.select(fill))
+        valid.set_selected(fill, True)
+
+
 def merge_wavelength_files(hklin_dict, hklout):
     """Combine several merged MTZ files (one per wavelength) into a single
     multi-dataset MTZ file. Each column is renamed as <column>_<suffix>,
-    where suffix is the key in hklin_dict. A replacement for CCP4 cad."""
+    where suffix is the key in hklin_dict. A replacement for CCP4 cad: as cad
+    does, the reflections are sorted by H, K, L, and for centric reflections
+    the (-) columns are filled with the (+) values."""
     combined = None
     crystal = None
+    history = []
     for suffix, hklin in hklin_dict.items():
         mtz_in = iotbx.mtz.object(file_name=hklin)
         source_dataset = _first_dataset(mtz_in)
@@ -211,27 +248,48 @@ def merge_wavelength_files(hklin_dict, hklout):
         dataset = crystal.add_dataset(
             name=source_dataset.name(), wavelength=source_dataset.wavelength()
         )
+        # keep the history of all the input files, without repeating lines
+        for line in mtz_in.history():
+            if line.strip() and line.strip() not in [h.strip() for h in history]:
+                history.append(line)
 
         miller_set = miller.set(
             crystal_symmetry=source_crystal.crystal_symmetry(),
             indices=mtz_in.extract_miller_indices(),
             anomalous_flag=False,
         )
+        columns = {}
         for column in source_dataset.columns():
             if column.type() == "H":
                 continue
             values, selection_valid = column.extract_values_and_selection_valid(
                 -1
             ).as_tuple()
-            values = values.as_double()
-            if column.type() in ("I", "B", "Y"):
+            columns[column.label()] = (
+                column.type(),
+                values.as_double(),
+                selection_valid,
+            )
+        _fill_centric_minus_columns(columns, miller_set.centric_flags().data())
+
+        for label, (column_type, values, selection_valid) in columns.items():
+            if column_type in ("I", "B", "Y"):
                 values = values.iround()
             ma = miller_set.array(data=values).select(selection_valid)
             dataset.add_miller_array(
                 ma,
-                column_root_label=f"{column.label()}_{suffix}",
-                column_types=column.type(),
+                column_root_label=f"{label}_{suffix}",
+                column_types=column_type,
             )
+    # iotbx.mtz.object.add_history puts new lines first
+    if history:
+        combined.add_history(flex.std_string(history))
     combined.add_history("xia2: combined wavelengths " + " ".join(hklin_dict))
     combined.write(hklout)
+
+    # iotbx cannot sort reflections or set the MTZ sort order, so sort with
+    # gemmi, which sets the sort order to H, K, L
+    mtz = gemmi.read_mtz_file(hklout)
+    mtz.sort()
+    mtz.write_to_file(hklout)
     return hklout
