@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import glob
+import json
 import logging
 import os
 import shutil
@@ -78,8 +79,15 @@ def process_one_sweep(args):
 
         import fileinput
 
+        # Paths are written JSON-escaped, so on Windows each backslash appears
+        # doubled: replace that form too.
+        replacements = {
+            sweep_tmp_dir: sweep_target_dir,
+            json.dumps(sweep_tmp_dir)[1:-1]: json.dumps(sweep_target_dir)[1:-1],
+        }
         for line in fileinput.FileInput(files=json_files, inplace=1):
-            line = line.replace(sweep_tmp_dir, sweep_target_dir)
+            for tmp_path, target_path in replacements.items():
+                line = line.replace(tmp_path, target_path)
             print(line)
 
         if os.path.exists(xia2_json):
