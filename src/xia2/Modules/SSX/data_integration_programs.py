@@ -363,6 +363,8 @@ def ssx_index_ffs(
                 "--output-summary",
                 "-c",
             ] + uc
+            if indexing_params.space_group:
+                cmd += ["-sg", str(indexing_params.space_group)]
             # block printing from rstbx
             with (
                 open(os.devnull, "w") as devnull,
