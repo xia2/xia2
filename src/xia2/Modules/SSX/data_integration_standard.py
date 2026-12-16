@@ -41,9 +41,7 @@ from xia2.Modules.SSX.data_integration_programs import (
     run_refinement,
     ssx_find_spots,
     ssx_index,
-    ssx_index_gpu,
     ssx_integrate,
-    ssx_integrate_gpu,
 )
 from xia2.Modules.SSX.fast_feedback_helpers import get_fast_feedback_executables
 from xia2.Modules.SSX.reporting import (
@@ -272,17 +270,12 @@ def process_batch(
             expt, refl, large_clusters = (None, None, None)
             data["n_hits"] = 0
         else:
-            if options.backend is Backend.FASTFEEDBACK:
-                expt, refl, summary = ssx_index_gpu(
-                    working_directory,
-                    indexing_params,
-                    options.fast_feedback_executables["indexer"],
-                )
-            else:
-                expt, refl, summary = ssx_index(working_directory, indexing_params)
-                if refl and expt:  # Only save non-empty datastructures
-                    expt.as_file(working_directory / "indexed.expt")
-                    refl.as_file(working_directory / "indexed.refl")
+            expt, refl, summary = ssx_index(working_directory, indexing_params, options)
+            if (
+                refl and expt and (options.backend is Backend.DIALS)
+            ):  # Only save non-empty datastructures
+                expt.as_file(working_directory / "indexed.expt")
+                refl.as_file(working_directory / "indexed.refl")
             large_clusters = summary["large_clusters"]
             data["n_images_indexed"] = summary["n_images_indexed"]
         if "n_hits" not in data:  # e.g. if just doing indexing step
@@ -301,14 +294,9 @@ def process_batch(
                 progress_reporter.add_integration_result(data)
             return data
     if "integrate" in options.steps:
-        if options.backend is Backend.FASTFEEDBACK:
-            integration_summary = ssx_integrate_gpu(
-                working_directory,
-                integration_params,
-                options.fast_feedback_executables["integrator"],
-            )
-        else:
-            integration_summary = ssx_integrate(working_directory, integration_params)
+        integration_summary = ssx_integrate(
+            working_directory, integration_params, options
+        )
         large_clusters = integration_summary["large_clusters"]
         if large_clusters:
             xia2_logger.info(f"{condensed_unit_cell_info(large_clusters)}")
@@ -631,7 +619,7 @@ def assess_crystal_parameters_from_images(
     )
     progress_reporter.add_find_spots_result(data)
     try:
-        expts, __, summary = ssx_index(working_directory, indexing_params)
+        expts, __, summary = ssx_index(working_directory, indexing_params, options)
     except DialsIndexError as e:
         data["n_images_indexed"] = 0
         xia2_logger.info(e)
@@ -723,14 +711,9 @@ def cumulative_assess_crystal_parameters(
         progress_reporter.add_find_spots_result(data)
 
         try:
-            if options.backend is Backend.FASTFEEDBACK:
-                expts, _, summary_this = ssx_index_gpu(
-                    working_directory,
-                    indexing_params,
-                    options.fast_feedback_executables["indexer"],
-                )
-            else:
-                expts, _, summary_this = ssx_index(working_directory, indexing_params)
+            expts, _, summary_this = ssx_index(
+                working_directory, indexing_params, options
+            )
         except DialsIndexError as e:
             data["n_images_indexed"] = 0
             xia2_logger.info(e)
@@ -811,7 +794,6 @@ def determine_reference_geometry_from_images(
         raise ValueError(
             "No images successfully indexed, unable to run geometry refinement"
         )
-    strong.as_file(working_directory / "strong.refl")
     data = {
         "n_hits": np.sum(
             np.bincount(flumpy.to_numpy(strong["id"])) >= indexing_params.min_spots
@@ -825,7 +807,7 @@ def determine_reference_geometry_from_images(
     )
     progress_reporter.add_find_spots_result(data)
     try:
-        expts, refl, summary = ssx_index(working_directory, indexing_params)
+        expts, refl, summary = ssx_index(working_directory, indexing_params, options)
     except DialsIndexError as e:
         data["n_images_indexed"] = 0
         xia2_logger.info(e)
@@ -930,7 +912,6 @@ def cumulative_determine_reference_geometry(
             progress_reporter.summarise()
             first_image += options.batch_size
             continue
-        strong.as_file(working_directory / "strong.refl")
         data["n_hits"] = np.sum(
             np.bincount(flumpy.to_numpy(strong["id"])) >= indexing_params.min_spots
         )
@@ -941,7 +922,9 @@ def cumulative_determine_reference_geometry(
         progress_reporter.add_find_spots_result(data)
 
         try:
-            expts, refl, summary_this = ssx_index(working_directory, indexing_params)
+            expts, refl, summary_this = ssx_index(
+                working_directory, indexing_params, options
+            )
         except DialsIndexError as e:
             data["n_images_indexed"] = 0
             xia2_logger.info(e)
