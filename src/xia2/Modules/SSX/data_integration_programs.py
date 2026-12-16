@@ -193,7 +193,13 @@ def ssx_find_spots_ffs(
                 str(start_index),
                 "--images",
                 str(n_images),
+                "--min-spot-size",
+                str(spotfinding_params.min_spot_size),
             ]
+            if spotfinding_params.d_min:
+                cmd += ["--dmin", str(spotfinding_params.d_min)]
+            if spotfinding_params.d_max:
+                cmd += ["--dmax", str(spotfinding_params.d_max)]
             result = subprocess.run(cmd)  # type: ignore
             assert not result.returncode and not result.stderr
         assert Path("results_ffs.h5").is_file()
@@ -361,6 +367,8 @@ def ssx_index_ffs(
                 "-r",
                 "strong.refl",
                 "--output-summary",
+                "--min-spots",
+                str(indexing_params.min_spots),
                 "-c",
             ] + uc
             if indexing_params.space_group:
