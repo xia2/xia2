@@ -10,6 +10,7 @@ from dials.util.image_grouping import ParsedYAML
 from dials.util.system import CPU_COUNT
 from libtbx import Auto
 
+from xia2.Modules.SSX.data_integration_definitions import AlgorithmParams, Backend
 from xia2.Modules.SSX.data_integration_programs import (
     IndexingParams,
     IntegrationParams,
@@ -17,8 +18,6 @@ from xia2.Modules.SSX.data_integration_programs import (
     SpotfindingParams,
 )
 from xia2.Modules.SSX.data_integration_standard import (
-    AlgorithmParams,
-    Backend,
     FileInput,
     run_data_integration,
 )

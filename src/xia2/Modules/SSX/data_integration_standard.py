@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import time
 from dataclasses import asdict, dataclass, field
-from enum import Enum
 from typing import Any
 
 import dxtbx.nexus
@@ -21,7 +20,6 @@ from dials.algorithms.clustering.unit_cell import Cluster
 from dials.algorithms.indexing import DialsIndexError
 from dials.algorithms.indexing.ssx.analysis import generate_html_report
 from dials.array_family import flex
-from dials.util.image_grouping import ParsedYAML
 from dxtbx import flumpy
 from dxtbx.model import ExperimentList
 from dxtbx.model.experiment_list import ExperimentListFactory
@@ -31,6 +29,7 @@ from libtbx import phil
 from xia2.Driver.timing import record_step
 from xia2.Handlers.Files import FileHandler
 from xia2.Handlers.Streams import banner
+from xia2.Modules.SSX.data_integration_definitions import AlgorithmParams, Backend
 from xia2.Modules.SSX.data_integration_programs import (
     IndexingParams,
     IntegrationParams,
@@ -73,32 +72,6 @@ class FileInput:
                     filetype[i] = str(pathlib.Path(name).resolve()) + ":" + splits
                 else:
                     filetype[i] = str(pathlib.Path(obj).resolve())
-
-
-class Backend(Enum):
-    DIALS = 1
-    FASTFEEDBACK = 2
-
-
-@dataclass
-class AlgorithmParams:
-    assess_images_to_use: tuple[int, int] | None = None
-    refinement_images_to_use: tuple[int, int] | None = None
-    assess_crystals_n_crystals: int = 250
-    geometry_refinement_n_crystals: int = 250
-    batch_size: int = 1000
-    steps: list[str] = field(default_factory=list)
-    nproc: int = 1
-    njobs: int = 1
-    multiprocessing_method: str = "multiprocessing"
-    enable_live_reporting: bool = False
-    parsed_grouping: ParsedYAML | None = None
-    wait_for_images: bool = False
-    wait_for_images_method: str = "swmr"
-    wait_for_images_timeout: float = 3600
-    wait_for_images_interval: float = 10
-    backend: Backend = Backend.DIALS
-    fast_feedback_executables: dict[str, Any] = field(default_factory=dict)
 
 
 def wait_for_batch_images(
