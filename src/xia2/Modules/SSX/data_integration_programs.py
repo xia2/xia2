@@ -45,6 +45,7 @@ from dxtbx.serialize import load
 from xia2.Driver.timing import record_step
 from xia2.Handlers.Files import FileHandler
 from xia2.Handlers.Streams import banner
+from xia2.Modules.SSX.data_integration_definitions import AlgorithmParams, Backend
 from xia2.Modules.SSX.reporting import indexing_summary_output
 from xia2.Modules.SSX.util import log_to_file, run_in_directory
 
@@ -162,14 +163,11 @@ class IntegrationParams:
         )
 
 
-def ssx_find_spots_gpu(
+def ssx_find_spots_ffs(
     working_directory: Path,
     spotfinding_params: SpotfindingParams,
     executable: Path,
 ) -> flex.reflection_table | None:
-    if not (working_directory / "imported.expt").is_file():
-        raise ValueError(f"Data has not yet been imported into {working_directory}")
-    xia2_logger.notice(banner("Spotfinding"))  # type: ignore
     logfile = "dials_gpu.find_spots.log"
     with (
         run_in_directory(working_directory),
@@ -214,10 +212,17 @@ def ssx_find_spots_gpu(
 def ssx_find_spots(
     working_directory: Path,
     spotfinding_params: SpotfindingParams,
+    options: AlgorithmParams,
 ) -> flex.reflection_table | None:
     if not (working_directory / "imported.expt").is_file():
         raise ValueError(f"Data has not yet been imported into {working_directory}")
     xia2_logger.notice(banner("Spotfinding"))  # type: ignore
+    if options.backend is Backend.FASTFEEDBACK:
+        return ssx_find_spots_ffs(
+            working_directory,
+            spotfinding_params,
+            options.fast_feedback_executables["spotfinder"],
+        )
     logfile = "dials.find_spots.log"
     with (
         run_in_directory(working_directory),
@@ -285,7 +290,8 @@ def ssx_find_spots(
             plot = spot_counts_per_image_plot(reflections)
             dials_logger.info(plot)
             xia2_logger.info(plot)
-
+    if reflections:
+        reflections.as_file(working_directory / "strong.refl")
     return reflections
 
 

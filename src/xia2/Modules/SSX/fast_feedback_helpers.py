@@ -14,25 +14,17 @@ xia2_logger = logging.getLogger(__name__)
 def find_executable(name: str) -> str | None:
     exe = shutil.which(name)
     if not exe:
-        print(f"Unable to find {name} executable")
+        xia2_logger.info(f"Unable to find {name} executable")
     return exe
 
 
-def find_gpu_executables(bit_depth: int) -> dict[str, str] | None:
-    if bit_depth == 32:
-        required = {
-            "spotfinder": "spotfinder32",
-            "integrator": "ssx_integrate32",
-            "indexer": "ssx_index",
-        }
-    elif bit_depth == 16:
-        required = {
-            "spotfinder": "spotfinder",
-            "integrator": "ssx_integrate",
-            "indexer": "ssx_index",
-        }
-    else:
-        return None
+def find_gpu_executables() -> dict[str, str] | None:
+
+    required = {
+        "spotfinder": "spotfinder",
+        "integrator": "ssx_integrate",
+        "indexer": "ssx_index",
+    }
 
     found = {}
 
@@ -45,7 +37,7 @@ def find_gpu_executables(bit_depth: int) -> dict[str, str] | None:
     return found
 
 
-def check_gpu_compatibility(imported_expts) -> dict[str, str]:
+def get_fast_feedback_executables(imported_expts) -> dict[str, str]:
     """
     Conditions that need to be met:
 
@@ -53,17 +45,21 @@ def check_gpu_compatibility(imported_expts) -> dict[str, str]:
     - CUDA runtime available
     - NXmx format data
     - Bit depth can be determined
-    - GPU executables available
+    - fast-feedback executables available
     """
 
     cuda_info = check_cuda()
 
     if not (cuda_info.driver_available and cuda_info.device_count > 0):
-        print("Suitable GPU/CUDA configuration not detected. Cannot run gpu programs.")
+        xia2_logger.info(
+            "Suitable GPU/CUDA configuration not detected. Cannot run fast-feedback gpu programs."
+        )
         return {}
 
     if not cuda_info.runtime_available:
-        print("CUDA runtime not available. Please load before running xia2.ssx.")
+        xia2_logger.info(
+            "CUDA runtime not available. Please load before running xia2.ssx."
+        )
         return {}
 
     expts = load.experiment_list(imported_expts, check_format=False)
@@ -73,9 +69,9 @@ def check_gpu_compatibility(imported_expts) -> dict[str, str]:
     filename = expts[0].imageset.get_path(0)
 
     if not NXmx_format.understand(filename):
-        print(
+        xia2_logger.info(
             "Image file does not appear to be NXmx format, "
-            "which is required for gpu processing."
+            "which is required for fast-feedback gpu processing."
         )
         return {}
 
@@ -83,20 +79,20 @@ def check_gpu_compatibility(imported_expts) -> dict[str, str]:
     bit_depth = nxmx_obj._bit_depth_readout
 
     if bit_depth not in (16, 32):
-        print("Unable to determine bit depth from image file.")
+        xia2_logger.info("Unable to determine bit depth from image file.")
         return {}
 
-    print(f"Data appears to be {bit_depth}-bit")
-
-    executables = find_gpu_executables(bit_depth)
+    executables = find_gpu_executables()
 
     if executables is None:
-        print(
-            "Unable to find the gpu program executables.\n"
+        xia2_logger.info(
+            "Unable to find the fast-feedback executables.\n"
             "Has the fast-feedback-service code been built and sourced?"
         )
         return {}
 
-    print("GPU program executables found")
+    xia2_logger.info(
+        f"Fast-feedback executables found. Data appears to be {bit_depth}-bit"
+    )
 
     return executables

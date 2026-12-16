@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import time
 from dataclasses import asdict, dataclass, field
+from enum import Enum
 from typing import Any
 
 import dxtbx.nexus
@@ -39,13 +40,12 @@ from xia2.Modules.SSX.data_integration_programs import (
     combine_with_reference,
     run_refinement,
     ssx_find_spots,
-    ssx_find_spots_gpu,
     ssx_index,
     ssx_index_gpu,
     ssx_integrate,
     ssx_integrate_gpu,
 )
-from xia2.Modules.SSX.load_gpu_executables import check_gpu_compatibility
+from xia2.Modules.SSX.fast_feedback_helpers import get_fast_feedback_executables
 from xia2.Modules.SSX.reporting import (
     condensed_metric_unit_cell_info,
     condensed_unit_cell_info,
@@ -77,6 +77,11 @@ class FileInput:
                     filetype[i] = str(pathlib.Path(obj).resolve())
 
 
+class Backend(Enum):
+    DIALS = 1
+    FASTFEEDBACK = 2
+
+
 @dataclass
 class AlgorithmParams:
     assess_images_to_use: tuple[int, int] | None = None
@@ -94,8 +99,8 @@ class AlgorithmParams:
     wait_for_images_method: str = "swmr"
     wait_for_images_timeout: float = 3600
     wait_for_images_interval: float = 10
-    gpu: bool = False
-    gpu_executables: dict[str, Any] = field(default_factory=dict)
+    backend: Backend = Backend.DIALS
+    fast_feedback_executables: dict[str, Any] = field(default_factory=dict)
 
 
 def wait_for_batch_images(
@@ -238,16 +243,7 @@ def process_batch(
         integration_params.output_nuggets_dir = nuggets_dir
 
     if "find_spots" in options.steps:
-        if options.gpu:
-            strong = ssx_find_spots_gpu(
-                working_directory,
-                spotfinding_params,
-                options.gpu_executables["spotfinder"],
-            )
-        else:
-            strong = ssx_find_spots(working_directory, spotfinding_params)
-            if strong:
-                strong.as_file(working_directory / "strong.refl")
+        strong = ssx_find_spots(working_directory, spotfinding_params, options)
         if not strong:  # No strong spots, rare but could happen (e.g. blank images)
             # Make sure correct metadata returned to allow reporting for the batch
             data["n_hits"] = 0
@@ -276,11 +272,11 @@ def process_batch(
             expt, refl, large_clusters = (None, None, None)
             data["n_hits"] = 0
         else:
-            if options.gpu:
+            if options.backend is Backend.FASTFEEDBACK:
                 expt, refl, summary = ssx_index_gpu(
                     working_directory,
                     indexing_params,
-                    options.gpu_executables["indexer"],
+                    options.fast_feedback_executables["indexer"],
                 )
             else:
                 expt, refl, summary = ssx_index(working_directory, indexing_params)
@@ -305,11 +301,11 @@ def process_batch(
                 progress_reporter.add_integration_result(data)
             return data
     if "integrate" in options.steps:
-        if options.gpu:
+        if options.backend is Backend.FASTFEEDBACK:
             integration_summary = ssx_integrate_gpu(
                 working_directory,
                 integration_params,
-                options.gpu_executables["integrator"],
+                options.fast_feedback_executables["integrator"],
             )
         else:
             integration_summary = ssx_integrate(working_directory, integration_params)
@@ -598,6 +594,7 @@ def assess_crystal_parameters_from_images(
     images_to_use: tuple[int, int],
     spotfinding_params: SpotfindingParams,
     indexing_params: IndexingParams,
+    options: AlgorithmParams,
 ) -> None:
     """
     Run spotfinding and indexing and report on the properties of
@@ -616,11 +613,10 @@ def assess_crystal_parameters_from_images(
     progress_reporter = ProgressReport({"images_per_batch": {}})
 
     # now run find spots and index
-    strong = ssx_find_spots(working_directory, spotfinding_params)
+    strong = ssx_find_spots(working_directory, spotfinding_params, options)
     if not strong:  # No strong spots, rare but could happen (e.g. blank images)
         xia2_logger.info("No spots found in selected image range.")
         return
-    strong.as_file(working_directory / "strong.refl")
 
     data = {
         "n_hits": np.sum(
@@ -701,7 +697,7 @@ def cumulative_assess_crystal_parameters(
                     "proceeding with the images collected so far."
                 )
                 break
-        strong = ssx_find_spots(working_directory, spotfinding_params)
+        strong = ssx_find_spots(working_directory, spotfinding_params, options)
         # NB ideally count is formatted the same as batch numbering e.g 01 if >9 batches
         dir_placeholder = pathlib.Path(f"assess_batch_{count}")
         data: dict[str, Any] = {"directory": dir_placeholder}
@@ -718,7 +714,6 @@ def cumulative_assess_crystal_parameters(
             progress_reporter.summarise()
             first_image += options.batch_size
             continue
-        strong.as_file(working_directory / "strong.refl")
         data["n_hits"] = np.sum(
             np.bincount(flumpy.to_numpy(strong["id"])) >= indexing_params.min_spots
         )
@@ -728,7 +723,14 @@ def cumulative_assess_crystal_parameters(
         progress_reporter.add_find_spots_result(data)
 
         try:
-            expts, _, summary_this = ssx_index(working_directory, indexing_params)
+            if options.backend is Backend.FASTFEEDBACK:
+                expts, _, summary_this = ssx_index_gpu(
+                    working_directory,
+                    indexing_params,
+                    options.fast_feedback_executables["indexer"],
+                )
+            else:
+                expts, _, summary_this = ssx_index(working_directory, indexing_params)
         except DialsIndexError as e:
             data["n_images_indexed"] = 0
             xia2_logger.info(e)
@@ -793,6 +795,7 @@ def determine_reference_geometry_from_images(
     spotfinding_params: SpotfindingParams,
     indexing_params: IndexingParams,
     refinement_params: RefinementParams,
+    options: AlgorithmParams,
 ) -> None:
     """Run find spots, indexing and joint refinement in the working directory."""
     xia2_logger.notice(banner("Joint-refinement of experimental geometry"))  # type: ignore
@@ -802,7 +805,7 @@ def determine_reference_geometry_from_images(
     success_per_image: list[bool] = []
     progress_reporter = ProgressReport({"images_per_batch": {}})
 
-    strong = ssx_find_spots(working_directory, spotfinding_params)
+    strong = ssx_find_spots(working_directory, spotfinding_params, options)
     if not strong:  # No strong spots, rare but could happen (e.g. blank images)
         xia2_logger.info("No spots found in selected image range.")
         raise ValueError(
@@ -910,7 +913,7 @@ def cumulative_determine_reference_geometry(
                     "proceeding with the images collected so far."
                 )
                 break
-        strong = ssx_find_spots(working_directory, spotfinding_params)
+        strong = ssx_find_spots(working_directory, spotfinding_params, options)
         # NB ideally count is formatted the same as batch numbering e.g 01 if >9 batches
         dir_placeholder = pathlib.Path(f"refinement_batch_{count}")
         data: dict[str, Any] = {"directory": dir_placeholder}
@@ -1271,13 +1274,13 @@ def run_data_integration(
             "Unable to successfully import images, please check input filepaths"
         )
 
-    if options.gpu:
-        executables = check_gpu_compatibility(imported_expts)
+    if options.backend is Backend.FASTFEEDBACK:
+        executables = get_fast_feedback_executables(imported_expts)
         if not executables:
             raise ValueError(
-                "Unable to run gpu programs - check all conditions are met."
+                "Unable to run fast-feedback programs - check all conditions are met."
             )
-        options.gpu_executables = executables
+        options.fast_feedback_executables = executables
 
     # If space group and unit cell not both given, then assess the crystals
     if not (indexing_params.space_group and indexing_params.unit_cell):
@@ -1289,6 +1292,7 @@ def run_data_integration(
                 options.assess_images_to_use,
                 spotfinding_params,
                 indexing_params,
+                options,
             )
         else:
             cumulative_assess_crystal_parameters(
@@ -1312,6 +1316,7 @@ def run_data_integration(
                 spotfinding_params,
                 indexing_params,
                 refinement_params,
+                options,
             )
         else:
             cumulative_determine_reference_geometry(

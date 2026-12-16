@@ -18,6 +18,7 @@ from xia2.Modules.SSX.data_integration_programs import (
 )
 from xia2.Modules.SSX.data_integration_standard import (
     AlgorithmParams,
+    Backend,
     FileInput,
     run_data_integration,
 )
@@ -61,9 +62,10 @@ starting_geometry = None
 grouping = None
   .type = str
   .help = "Path to a .yml file defining grouping structure during processing"
-gpu = False
-  .type = bool
-  .help = "If True, use gpu variants of dials processing algorithms"
+backend = *dials fast-feedback
+  .type = choice
+  .help = "The backend programs to use for analysis. Only dials is available by default."
+          "fast-feedback requires a gpu and for the fast-feedback executables to have been sourced."
 multiprocessing {
   nproc = Auto
     .type = int
@@ -330,6 +332,10 @@ def run_xia2_ssx(
                 + f"as a valid grouping yaml file, check input. Exception encountered:\n{e}"
             )
 
+    backend = (
+        Backend.FASTFEEDBACK if params.backend == "fast-feedback" else Backend.DIALS
+    )
+
     options = AlgorithmParams(
         assess_crystals_n_crystals=params.assess_crystals.n_crystals,
         geometry_refinement_n_crystals=params.geometry_refinement.n_crystals,
@@ -343,7 +349,7 @@ def run_xia2_ssx(
         wait_for_images_method=params.wait_for_images.method,
         wait_for_images_timeout=params.wait_for_images.timeout,
         wait_for_images_interval=params.wait_for_images.interval,
-        gpu=params.gpu,
+        backend=backend,
     )
 
     if params.assess_crystals.images_to_use:
