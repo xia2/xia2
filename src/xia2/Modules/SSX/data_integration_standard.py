@@ -592,7 +592,15 @@ def assess_crystal_parameters_from_images(
     )
     progress_reporter.add_find_spots_result(data)
     try:
-        expts, __, summary = ssx_index(working_directory, indexing_params, options)
+        if options.backend is Backend.FASTFEEDBACK:
+            xia2_logger.info(
+                "Cannot use backend=fast-feedback for indexing in assess crystals mode,\nswitching to backend=dials for indexing"
+            )
+            options.backend = Backend.DIALS
+            expts, _, summary = ssx_index(working_directory, indexing_params, options)
+            options.backend = Backend.FASTFEEDBACK
+        else:
+            expts, _, summary = ssx_index(working_directory, indexing_params, options)
     except DialsIndexError as e:
         data["n_images_indexed"] = 0
         xia2_logger.info(e)
@@ -684,9 +692,20 @@ def cumulative_assess_crystal_parameters(
         progress_reporter.add_find_spots_result(data)
 
         try:
-            expts, _, summary_this = ssx_index(
-                working_directory, indexing_params, options
-            )
+            # can't use fast-feedback backend as that requires a cell
+            if options.backend is Backend.FASTFEEDBACK:
+                xia2_logger.info(
+                    "Cannot use backend=fast-feedback for indexing in assess crystals mode,\nswitching to backend=dials for indexing"
+                )
+                options.backend = Backend.DIALS
+                expts, _, summary_this = ssx_index(
+                    working_directory, indexing_params, options
+                )
+                options.backend = Backend.FASTFEEDBACK
+            else:
+                expts, _, summary_this = ssx_index(
+                    working_directory, indexing_params, options
+                )
         except DialsIndexError as e:
             data["n_images_indexed"] = 0
             xia2_logger.info(e)
