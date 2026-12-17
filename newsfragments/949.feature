@@ -1,0 +1,1 @@
+``xia2.countrate``: New program that imports a dataset, finds strong spots and runs ``dials.countrate`` to recommend a maximum transmission that puts most pixel intensities in the linear range of the detector.
