@@ -1,0 +1,1 @@
+Wait for ``dials.report`` to finish after indexing and refinement, as after integration, so that its HTML report exists when xia2 copies it to ``LogFiles``. This failed on Windows. In ``mode=parallel``, rewrite the JSON-escaped paths of each sweep's output, so that processing no longer fails on Windows.
