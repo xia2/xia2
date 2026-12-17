@@ -747,14 +747,21 @@ def test_ssx_reduce_filter_options(
         tmp_path, d_min=0.01, reference=reference
     )  # no _full files expected
     if reference:
-        expts = load.experiment_list(tmp_path / "DataFiles" / "scaled_batch1.expt")
+        # check it completed via the correct path.
+        assert (tmp_path / "DataFiles" / "scaled_batch1.expt").exists()
+        assert (
+            tmp_path / "data_reduction" / "scale" / "compute_delta_cchalf.html"
+        ).exists()
     else:
         expts = load.experiment_list(tmp_path / "DataFiles" / "scaled.expt")
-    assert len(expts) == expected_results["n_cryst"]
+        assert len(expts) == expected_results["n_cryst"]
 
-    assert list(determine_best_unit_cell(expts).parameters()) == pytest.approx(
-        expected_results["best_unit_cell"]
-    )
+        assert list(determine_best_unit_cell(expts).parameters()) == pytest.approx(
+            expected_results["best_unit_cell"]
+        )
+        assert not (
+            tmp_path / "data_reduction" / "scale" / "compute_delta_cchalf.html"
+        ).exists()
 
 
 def test_on_sacla_data(dials_data, tmp_path):
