@@ -1,0 +1,1 @@
+``xia2.ssx``: In spotfinding, use the dials default value for max_spot_size (1000) rather than 20.

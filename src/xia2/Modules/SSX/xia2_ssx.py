@@ -127,7 +127,7 @@ spotfinding {
     .type = int
     .help = "The minimum spot size to allow in spotfinding."
     .expert_level=2
-  max_spot_size = 20
+  max_spot_size = 1000
     .type = int
     .help = "The maximum spot size to allow in spotfinding."
     .expert_level=2
