@@ -61,10 +61,13 @@ starting_geometry = None
 grouping = None
   .type = str
   .help = "Path to a .yml file defining grouping structure during processing"
-backend = *dials fast-feedback
-  .type = choice
+backend = dials
+  .type = str
+  .expert_level=2
   .help = "The backend programs to use for analysis. Only dials is available by default."
-          "fast-feedback requires a gpu and for the fast-feedback executables to have been sourced."
+          "Other supported options: backend=fast-feedback. Requires a gpu"
+          "and for the fast-feedback executables to have been sourced (see"
+          "https://github.com/DiamondLightSource/fast-feedback-service)."
 multiprocessing {
   nproc = Auto
     .type = int
@@ -331,9 +334,17 @@ def run_xia2_ssx(
                 + f"as a valid grouping yaml file, check input. Exception encountered:\n{e}"
             )
 
-    backend = (
-        Backend.FASTFEEDBACK if params.backend == "fast-feedback" else Backend.DIALS
-    )
+    if params.backend == "dials":
+        backend = Backend.DIALS  # Default
+    elif params.backend in [
+        "fast-feedback",
+        "ffs",
+        "fastfeedback",
+        "fast-feedback-service",
+    ]:
+        backend = Backend.FASTFEEDBACK
+    else:
+        raise ValueError(f"Unrecognised backend option:{params.backend}")
 
     options = AlgorithmParams(
         assess_crystals_n_crystals=params.assess_crystals.n_crystals,
