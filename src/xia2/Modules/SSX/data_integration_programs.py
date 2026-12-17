@@ -215,20 +215,10 @@ def ssx_find_spots_ffs(
     return reflections
 
 
-def ssx_find_spots(
+def ssx_find_spots_dials(
     working_directory: Path,
     spotfinding_params: SpotfindingParams,
-    options: AlgorithmParams,
 ) -> flex.reflection_table | None:
-    if not (working_directory / "imported.expt").is_file():
-        raise ValueError(f"Data has not yet been imported into {working_directory}")
-    xia2_logger.notice(banner("Spotfinding"))  # type: ignore
-    if options.backend is Backend.FASTFEEDBACK:
-        return ssx_find_spots_ffs(
-            working_directory,
-            spotfinding_params,
-            options.fast_feedback_executables["spotfinder"],
-        )
     logfile = "dials.find_spots.log"
     with (
         run_in_directory(working_directory),
@@ -299,6 +289,24 @@ def ssx_find_spots(
     if reflections:
         reflections.as_file(working_directory / "strong.refl")
     return reflections
+
+
+def ssx_find_spots(
+    working_directory: Path,
+    spotfinding_params: SpotfindingParams,
+    options: AlgorithmParams,
+) -> flex.reflection_table | None:
+    if not (working_directory / "imported.expt").is_file():
+        raise ValueError(f"Data has not yet been imported into {working_directory}")
+    xia2_logger.notice(banner("Spotfinding"))  # type: ignore
+    if options.backend is Backend.FASTFEEDBACK:
+        return ssx_find_spots_ffs(
+            working_directory,
+            spotfinding_params,
+            options.fast_feedback_executables["spotfinder"],
+        )
+    else:
+        return ssx_find_spots_dials(working_directory, spotfinding_params)
 
 
 def clusters_from_experiments(
@@ -677,27 +685,12 @@ def ssx_integrate_ffs(
     return summary_for_xia2
 
 
-def ssx_integrate(
+def ssx_integrate_dials(
     working_directory: Path,
     integration_params: IntegrationParams,
-    options: AlgorithmParams,
 ) -> dict:
-    xia2_logger.notice(banner("Integrating"))  # type: ignore
     summary_for_xia2: dict = {"DataFiles": {"tags": [], "filenames": []}}
     n_refl, n_cryst = (0, 0)
-    if not (
-        (working_directory / "indexed.expt").is_file()
-        and (working_directory / "indexed.refl").is_file()
-    ):
-        summary_for_xia2["n_cryst_integrated"] = n_cryst
-        summary_for_xia2["large_clusters"] = []
-        return summary_for_xia2
-    if options.backend == Backend.FASTFEEDBACK:
-        return ssx_integrate_ffs(
-            working_directory,
-            integration_params,
-            options.fast_feedback_executables["integrator"],
-        )
     with run_in_directory(working_directory):
         logfile = "dials.ssx_integrate.log"
         with log_to_file(logfile) as dials_logger, record_step("dials.ssx_integrate"):
@@ -855,6 +848,30 @@ def ssx_integrate(
             summary_for_xia2["n_cryst_integrated"] = n_cryst
             summary_for_xia2["large_clusters"] = large_clusters
     return summary_for_xia2
+
+
+def ssx_integrate(
+    working_directory: Path,
+    integration_params: IntegrationParams,
+    options: AlgorithmParams,
+) -> dict:
+    xia2_logger.notice(banner("Integrating"))  # type: ignore
+    if not (
+        (working_directory / "indexed.expt").is_file()
+        and (working_directory / "indexed.refl").is_file()
+    ):
+        summary_for_xia2: dict = {"DataFiles": {"tags": [], "filenames": []}}
+        summary_for_xia2["n_cryst_integrated"] = 0
+        summary_for_xia2["large_clusters"] = []
+        return summary_for_xia2
+    if options.backend == Backend.FASTFEEDBACK:
+        return ssx_integrate_ffs(
+            working_directory,
+            integration_params,
+            options.fast_feedback_executables["integrator"],
+        )
+    else:
+        return ssx_integrate_dials(working_directory, integration_params)
 
 
 def best_cell_from_cluster(cluster: Cluster) -> tuple:
