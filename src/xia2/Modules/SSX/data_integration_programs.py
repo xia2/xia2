@@ -350,6 +350,60 @@ def clusters_from_experiments(
     return cluster_plots, large_clusters
 
 
+def _index_finalize(
+    indexed_experiments,
+    indexed_reflections,
+    summary_data,
+    index_logger,
+    indexing_params,
+    backend_str,
+):
+    n_images = reduce(
+        lambda a, v: a + (v[0]["n_indexed"] > 0), summary_data.values(), 0
+    )
+    indexing_success_per_image = [
+        bool(v[0]["n_indexed"]) for v in summary_data.values()
+    ]
+    report = (
+        "Summary of images sucessfully indexed\n"
+        + make_summary_table(summary_data)
+        + f"\n{indexed_reflections.size()} spots indexed on {n_images} images"
+    )
+
+    index_logger.info(report)
+    n_hits = sum(
+        v[0]["n_strong"] > indexing_params.min_spots for v in summary_data.values()
+    )
+
+    # Report on clustering, and generate html report and json output
+    if indexed_experiments:
+        cluster_plots, large_clusters = clusters_from_experiments(indexed_experiments)
+    else:
+        cluster_plots, large_clusters = ({}, [])
+
+    summary_plots = {}
+    if indexed_experiments:
+        summary_plots = generate_plots(summary_data)
+    indexing_rate = f"{100 * n_images / n_hits:.2f}" if n_hits else "-"
+    output_ = (
+        f"{indexed_reflections.size()} spots indexed on {n_images} images ({indexing_rate}% of hits indexed)\n"
+        + f"{indexing_summary_output(summary_data, summary_plots)}"
+    )
+    xia2_logger.info(output_)
+    summary_plots.update(cluster_plots)
+    if summary_plots:
+        generate_html_report(summary_plots, f"{backend_str}.ssx_index.html")
+        with open(f"{backend_str}.ssx_index.json", "w") as outfile:
+            json.dump(summary_plots, outfile, indent=2)
+    summary_for_xia2 = {
+        "n_images_indexed": n_images,
+        "large_clusters": large_clusters,
+        "success_per_image": indexing_success_per_image,
+        "n_hits": n_hits,
+    }
+    return summary_for_xia2
+
+
 def ssx_index_ffs(
     working_directory: Path,
     indexing_params: IndexingParams,
@@ -389,70 +443,20 @@ def ssx_index_ffs(
                 summary_data = json.load(f)
             indexed_reflections = flex.reflection_table.from_file("indexed.refl")
             indexed_experiments = load.experiment_list("indexed.expt")
-
-            n_images = reduce(
-                lambda a, v: a + (v[0]["n_indexed"] > 0), summary_data.values(), 0
+            summary_for_xia2 = _index_finalize(
+                indexed_experiments,
+                indexed_reflections,
+                summary_data,
+                dials_logger,
+                indexing_params,
+                "fast-feedback",
             )
-            indexing_success_per_image = [
-                bool(v[0]["n_indexed"]) for v in summary_data.values()
-            ]
-            report = (
-                "Summary of images sucessfully indexed\n"
-                + make_summary_table(summary_data)
-                + f"\n{indexed_reflections.size()} spots indexed on {n_images} images"
-            )
-
-            dials_logger.info(report)
-            n_hits = sum(
-                v[0]["n_strong"] > indexing_params.min_spots
-                for v in summary_data.values()
-            )
-
-            # Report on clustering, and generate html report and json output
-            if indexed_experiments:
-                cluster_plots, large_clusters = clusters_from_experiments(
-                    indexed_experiments
-                )
-            else:
-                cluster_plots, large_clusters = ({}, [])
-
-            summary_plots = {}
-            if indexed_experiments:
-                summary_plots = generate_plots(summary_data)
-            indexing_rate = f"{100 * n_images / n_hits:.2f}" if n_hits else "-"
-            output_ = (
-                f"{indexed_reflections.size()} spots indexed on {n_images} images ({indexing_rate}% of hits indexed)\n"
-                + f"{indexing_summary_output(summary_data, summary_plots)}"
-            )
-            xia2_logger.info(output_)
-            summary_plots.update(cluster_plots)
-            if summary_plots:
-                generate_html_report(summary_plots, "fast-feedback.ssx_index.html")
-                with open("fast-feedback.ssx_index.json", "w") as outfile:
-                    json.dump(summary_plots, outfile, indent=2)
-            summary_for_xia2 = {
-                "n_images_indexed": n_images,
-                "large_clusters": large_clusters,
-                "success_per_image": indexing_success_per_image,
-                "n_hits": n_hits,
-            }
     return indexed_experiments, indexed_reflections, summary_for_xia2
 
 
-def ssx_index(
-    working_directory: Path, indexing_params: IndexingParams, options: AlgorithmParams
+def ssx_index_dials(
+    working_directory: Path, indexing_params: IndexingParams
 ) -> tuple[ExperimentList, flex.reflection_table, dict]:
-    if not (working_directory / "imported.expt").is_file():
-        raise ValueError(f"Data has not yet been imported into {working_directory}")
-    if not (working_directory / "strong.refl").is_file():
-        raise ValueError(f"Unable to find spotfinding results in {working_directory}")
-    xia2_logger.notice(banner("Indexing"))  # type: ignore
-    if options.backend is Backend.FASTFEEDBACK:
-        return ssx_index_ffs(
-            working_directory,
-            indexing_params,
-            options.fast_feedback_executables["indexer"],
-        )
     with run_in_directory(working_directory):
         logfile = "dials.ssx_index.log"
         with log_to_file(logfile) as dials_logger, record_step("dials.ssx_index"):
@@ -510,53 +514,33 @@ def ssx_index(
             indexed_experiments, indexed_reflections, summary_data = index(
                 imported_expts, strong_refl, params
             )
-            n_images = reduce(
-                lambda a, v: a + (v[0]["n_indexed"] > 0), summary_data.values(), 0
+            summary_for_xia2 = _index_finalize(
+                indexed_experiments,
+                indexed_reflections,
+                summary_data,
+                dials_logger,
+                indexing_params,
+                "dials",
             )
-            indexing_success_per_image = [
-                bool(v[0]["n_indexed"]) for v in summary_data.values()
-            ]
-            report = (
-                "Summary of images sucessfully indexed\n"
-                + make_summary_table(summary_data)
-                + f"\n{indexed_reflections.size()} spots indexed on {n_images} images"
-            )
-
-            dials_logger.info(report)
-            n_hits = sum(
-                v[0]["n_strong"] > indexing_params.min_spots
-                for v in summary_data.values()
-            )
-
-            # Report on clustering, and generate html report and json output
-            if indexed_experiments:
-                cluster_plots, large_clusters = clusters_from_experiments(
-                    indexed_experiments
-                )
-            else:
-                cluster_plots, large_clusters = ({}, [])
-
-            summary_plots = {}
-            if indexed_experiments:
-                summary_plots = generate_plots(summary_data)
-            indexing_rate = f"{100 * n_images / n_hits:.2f}" if n_hits else "-"
-            output_ = (
-                f"{indexed_reflections.size()} spots indexed on {n_images} images ({indexing_rate}% of hits indexed)\n"
-                + f"{indexing_summary_output(summary_data, summary_plots)}"
-            )
-            xia2_logger.info(output_)
-            summary_plots.update(cluster_plots)
-            if summary_plots:
-                generate_html_report(summary_plots, "dials.ssx_index.html")
-                with open("dials.ssx_index.json", "w") as outfile:
-                    json.dump(summary_plots, outfile, indent=2)
-            summary_for_xia2 = {
-                "n_images_indexed": n_images,
-                "large_clusters": large_clusters,
-                "success_per_image": indexing_success_per_image,
-                "n_hits": n_hits,
-            }
     return indexed_experiments, indexed_reflections, summary_for_xia2
+
+
+def ssx_index(
+    working_directory: Path, indexing_params: IndexingParams, options: AlgorithmParams
+) -> tuple[ExperimentList, flex.reflection_table, dict]:
+    if not (working_directory / "imported.expt").is_file():
+        raise ValueError(f"Data has not yet been imported into {working_directory}")
+    if not (working_directory / "strong.refl").is_file():
+        raise ValueError(f"Unable to find spotfinding results in {working_directory}")
+    xia2_logger.notice(banner("Indexing"))  # type: ignore
+    if options.backend is Backend.FASTFEEDBACK:
+        return ssx_index_ffs(
+            working_directory,
+            indexing_params,
+            options.fast_feedback_executables["indexer"],
+        )
+    else:
+        return ssx_index_dials(working_directory, indexing_params)
 
 
 def combine_with_reference(experiments: ExperimentList) -> ExperimentList:
