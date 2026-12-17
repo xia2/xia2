@@ -662,6 +662,9 @@ def scale_against_reference(
             script = CCHalfFromDials(ccparams, scaled_expts, scaled_table)
             script.run()
             script.output()
+            os.remove(working_directory / "filtered.refl")
+            os.remove(working_directory / "filtered.expt")
+
             scaled_expts = script.experiments
             scaled_table = script.filtered_reflection_table
 
