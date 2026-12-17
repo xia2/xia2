@@ -178,6 +178,15 @@ def ssx_find_spots_ffs(
         n_images = len(imported_expts)
         image_file = imported_expts[0].imageset.paths()[0]
         start_index = imported_expts.scans()[0].get_image_range()[0] - 1
+        algorithm = "dispersion_extended"
+        if spotfinding_params.phil:
+            with open(spotfinding_params.phil, "r") as f:
+                for line in f:
+                    if (
+                        line.strip("\n").strip(" ")
+                        == "spotfinder.threshold.algorithm=dispersion"
+                    ):
+                        algorithm = "dispersion"
         with (
             open(os.devnull, "w") as devnull,
             redirect_stdout(devnull),
@@ -188,7 +197,7 @@ def ssx_find_spots_ffs(
                 image_file,
                 "--save-h5",
                 "--algorithm",
-                "dispersion_extended",
+                algorithm,
                 "--start-index",
                 str(start_index),
                 "--images",
