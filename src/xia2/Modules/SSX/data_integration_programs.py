@@ -168,7 +168,7 @@ def ssx_find_spots_ffs(
     spotfinding_params: SpotfindingParams,
     executable: Path,
 ) -> flex.reflection_table | None:
-    logfile = "dials_gpu.find_spots.log"
+    logfile = "fast-feedback.find_spots.log"
     with (
         run_in_directory(working_directory),
         log_to_file(logfile) as dials_logger,
@@ -356,7 +356,7 @@ def ssx_index_ffs(
     executable: Path,
 ) -> tuple[ExperimentList, flex.reflection_table, dict]:
     with run_in_directory(working_directory):
-        logfile = "dials_gpu.ssx_index.log"
+        logfile = "fast-feedback.ssx_index.log"
         with log_to_file(logfile) as dials_logger, record_step("ssx_index"):
             assert indexing_params.unit_cell is not None
             uc = [str(i) for i in list(indexing_params.unit_cell.parameters())]
@@ -427,8 +427,8 @@ def ssx_index_ffs(
             xia2_logger.info(output_)
             summary_plots.update(cluster_plots)
             if summary_plots:
-                generate_html_report(summary_plots, "dials.ssx_index.html")
-                with open("dials.ssx_index.json", "w") as outfile:
+                generate_html_report(summary_plots, "fast-feedback.ssx_index.html")
+                with open("fast-feedback.ssx_index.json", "w") as outfile:
                     json.dump(summary_plots, outfile, indent=2)
             summary_for_xia2 = {
                 "n_images_indexed": n_images,
@@ -635,7 +635,7 @@ def ssx_integrate_ffs(
     summary_for_xia2: dict = {"DataFiles": {"tags": [], "filenames": []}}
     n_refl, n_cryst = (0, 0)
     with run_in_directory(working_directory):
-        logfile = "dials_gpu.ssx_integrate.log"
+        logfile = "fast-feedback.ssx_integrate.log"
         with log_to_file(logfile) as dials_logger, record_step("ssx_integrate"):
             # block printing from rstbx
             with (
