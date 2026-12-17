@@ -12,6 +12,8 @@ from dials.array_family import flex
 from dxtbx.serialize import load
 from iotbx import mtz
 
+from xia2.Modules.SSX.fast_feedback_helpers import get_fast_feedback_executables
+
 
 def check_output(main_dir, find_spots=False, index=False, integrate=False):
     assert find_spots is (main_dir / "batch_1" / "strong.refl").is_file()
@@ -837,3 +839,31 @@ def test_on_sacla_data_slice(dials_data, tmp_path):
     )
 
     assert indexed[0].scan.get_image_range() == (4, 4)  # i.e. the fourth image
+
+
+def test_fastfeedback_backend(dials_data, tmp_path):
+    lyso_ssx = dials_data("lysozyme_ssx_25keV") / "lysozyme_25keV.nxs"
+    cmd = ["dials.import", lyso_ssx]
+    result = subprocess.run(cmd, cwd=tmp_path, capture_output=True)
+    executables = get_fast_feedback_executables(tmp_path / "imported.expt")
+    if not executables:
+        pytest.skip("Fast-feedback executables not available")
+    else:
+        args = [
+            "xia2.ssx",
+            "backend=fast-feedback",
+            f"image={lyso_ssx}",
+            "unit_cell=79,79,38,90,90,90",
+            "space_group=P43212",
+            f"reference_geometry={tmp_path / 'imported.expt'}",
+        ]
+        result = subprocess.run(args, cwd=tmp_path, capture_output=True)
+        assert not result.returncode and not result.stderr
+        assert (tmp_path / "batch_1" / "strong.refl").is_file()
+        assert (tmp_path / "batch_1" / "indexed.expt").is_file()
+        assert (tmp_path / "batch_1" / "indexed.refl").is_file()
+        assert (tmp_path / "batch_1" / "integrated.expt").is_file()
+        assert (tmp_path / "batch_1" / "integrated.refl").is_file()
+        assert (tmp_path / "xia2.ssx.log").is_file()
+        assert (tmp_path / "DataFiles" / "integrated_batch_1.expt").is_file()
+        assert (tmp_path / "DataFiles" / "integrated_batch_1.expt").is_file()

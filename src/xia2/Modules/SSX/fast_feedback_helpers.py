@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from pathlib import Path
 
 import dxtbx
 from dxtbx.serialize import load
@@ -37,7 +38,7 @@ def find_gpu_executables() -> dict[str, str] | None:
     return found
 
 
-def get_fast_feedback_executables(imported_expts) -> dict[str, str]:
+def get_fast_feedback_executables(imported_expts: Path) -> dict[str, str]:
     """
     Conditions that need to be met:
 

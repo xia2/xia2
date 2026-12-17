@@ -649,8 +649,12 @@ def ssx_integrate_ffs(
                 if result.stderr:
                     dials_logger.info(result.stderr)
                 assert not result.returncode and not result.stderr
-            assert Path("integrated.expt").is_file()
-            assert Path("integrated.refl").is_file()
+            if not (
+                Path("integrated.expt").is_file() and Path("integrated.refl").is_file()
+            ):
+                summary_for_xia2["n_cryst_integrated"] = 0
+                summary_for_xia2["large_clusters"] = []
+                return summary_for_xia2
             integrated_crystal_symmetries = []
             refls = flex.reflection_table.from_file("integrated.refl")
             int_expt = load.experiment_list("integrated.expt", check_format=False)
