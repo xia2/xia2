@@ -20,7 +20,6 @@ from dials.algorithms.clustering.unit_cell import Cluster
 from dials.algorithms.indexing import DialsIndexError
 from dials.algorithms.indexing.ssx.analysis import generate_html_report
 from dials.array_family import flex
-from dials.util.image_grouping import ParsedYAML
 from dxtbx import flumpy
 from dxtbx.model import ExperimentList
 from dxtbx.model.experiment_list import ExperimentListFactory
@@ -30,6 +29,7 @@ from libtbx import phil
 from xia2.Driver.timing import record_step
 from xia2.Handlers.Files import FileHandler
 from xia2.Handlers.Streams import banner
+from xia2.Modules.SSX.data_integration_definitions import AlgorithmParams, Backend
 from xia2.Modules.SSX.data_integration_programs import (
     IndexingParams,
     IntegrationParams,
@@ -42,6 +42,7 @@ from xia2.Modules.SSX.data_integration_programs import (
     ssx_index,
     ssx_integrate,
 )
+from xia2.Modules.SSX.fast_feedback_helpers import get_fast_feedback_executables
 from xia2.Modules.SSX.reporting import (
     condensed_metric_unit_cell_info,
     condensed_unit_cell_info,
@@ -71,25 +72,6 @@ class FileInput:
                     filetype[i] = str(pathlib.Path(name).resolve()) + ":" + splits
                 else:
                     filetype[i] = str(pathlib.Path(obj).resolve())
-
-
-@dataclass
-class AlgorithmParams:
-    assess_images_to_use: tuple[int, int] | None = None
-    refinement_images_to_use: tuple[int, int] | None = None
-    assess_crystals_n_crystals: int = 250
-    geometry_refinement_n_crystals: int = 250
-    batch_size: int = 1000
-    steps: list[str] = field(default_factory=list)
-    nproc: int = 1
-    njobs: int = 1
-    multiprocessing_method: str = "multiprocessing"
-    enable_live_reporting: bool = False
-    parsed_grouping: ParsedYAML | None = None
-    wait_for_images: bool = False
-    wait_for_images_method: str = "swmr"
-    wait_for_images_timeout: float = 3600
-    wait_for_images_interval: float = 10
 
 
 def wait_for_batch_images(
@@ -232,7 +214,7 @@ def process_batch(
         integration_params.output_nuggets_dir = nuggets_dir
 
     if "find_spots" in options.steps:
-        strong = ssx_find_spots(working_directory, spotfinding_params)
+        strong = ssx_find_spots(working_directory, spotfinding_params, options)
         if not strong:  # No strong spots, rare but could happen (e.g. blank images)
             # Make sure correct metadata returned to allow reporting for the batch
             data["n_hits"] = 0
@@ -244,7 +226,6 @@ def process_batch(
                 if "integrate" in options.steps:
                     progress_reporter.add_integration_result(data)
             return data
-        strong.as_file(working_directory / "strong.refl")
         n_hits = np.sum(
             np.bincount(flumpy.to_numpy(strong["id"])) >= indexing_params.min_spots
         )
@@ -262,14 +243,16 @@ def process_batch(
             expt, refl, large_clusters = (None, None, None)
             data["n_hits"] = 0
         else:
-            expt, refl, summary = ssx_index(working_directory, indexing_params)
+            expt, refl, summary = ssx_index(working_directory, indexing_params, options)
+            if (
+                refl and expt and (options.backend is Backend.DIALS)
+            ):  # Only save non-empty datastructures
+                expt.as_file(working_directory / "indexed.expt")
+                refl.as_file(working_directory / "indexed.refl")
             large_clusters = summary["large_clusters"]
             data["n_images_indexed"] = summary["n_images_indexed"]
         if "n_hits" not in data:  # e.g. if just doing indexing step
             data["n_hits"] = summary["n_hits"]
-        if refl and expt:  # Only save non-empty datastructures
-            expt.as_file(working_directory / "indexed.expt")
-            refl.as_file(working_directory / "indexed.refl")
         if large_clusters:
             xia2_logger.info(f"{condensed_unit_cell_info(large_clusters)}")
         if progress_reporter:
@@ -284,7 +267,9 @@ def process_batch(
                 progress_reporter.add_integration_result(data)
             return data
     if "integrate" in options.steps:
-        integration_summary = ssx_integrate(working_directory, integration_params)
+        integration_summary = ssx_integrate(
+            working_directory, integration_params, options
+        )
         large_clusters = integration_summary["large_clusters"]
         if large_clusters:
             xia2_logger.info(f"{condensed_unit_cell_info(large_clusters)}")
@@ -570,6 +555,7 @@ def assess_crystal_parameters_from_images(
     images_to_use: tuple[int, int],
     spotfinding_params: SpotfindingParams,
     indexing_params: IndexingParams,
+    options: AlgorithmParams,
 ) -> None:
     """
     Run spotfinding and indexing and report on the properties of
@@ -588,11 +574,10 @@ def assess_crystal_parameters_from_images(
     progress_reporter = ProgressReport({"images_per_batch": {}})
 
     # now run find spots and index
-    strong = ssx_find_spots(working_directory, spotfinding_params)
+    strong = ssx_find_spots(working_directory, spotfinding_params, options)
     if not strong:  # No strong spots, rare but could happen (e.g. blank images)
         xia2_logger.info("No spots found in selected image range.")
         return
-    strong.as_file(working_directory / "strong.refl")
 
     data = {
         "n_hits": np.sum(
@@ -607,7 +592,15 @@ def assess_crystal_parameters_from_images(
     )
     progress_reporter.add_find_spots_result(data)
     try:
-        expts, __, summary = ssx_index(working_directory, indexing_params)
+        if options.backend is Backend.FASTFEEDBACK:
+            xia2_logger.info(
+                "Cannot use backend=fast-feedback for indexing in assess crystals mode,\nswitching to backend=dials for indexing"
+            )
+            options.backend = Backend.DIALS
+            expts, _, summary = ssx_index(working_directory, indexing_params, options)
+            options.backend = Backend.FASTFEEDBACK
+        else:
+            expts, _, summary = ssx_index(working_directory, indexing_params, options)
     except DialsIndexError as e:
         data["n_images_indexed"] = 0
         xia2_logger.info(e)
@@ -673,7 +666,7 @@ def cumulative_assess_crystal_parameters(
                     "proceeding with the images collected so far."
                 )
                 break
-        strong = ssx_find_spots(working_directory, spotfinding_params)
+        strong = ssx_find_spots(working_directory, spotfinding_params, options)
         # NB ideally count is formatted the same as batch numbering e.g 01 if >9 batches
         dir_placeholder = pathlib.Path(f"assess_batch_{count}")
         data: dict[str, Any] = {"directory": dir_placeholder}
@@ -690,7 +683,6 @@ def cumulative_assess_crystal_parameters(
             progress_reporter.summarise()
             first_image += options.batch_size
             continue
-        strong.as_file(working_directory / "strong.refl")
         data["n_hits"] = np.sum(
             np.bincount(flumpy.to_numpy(strong["id"])) >= indexing_params.min_spots
         )
@@ -700,7 +692,20 @@ def cumulative_assess_crystal_parameters(
         progress_reporter.add_find_spots_result(data)
 
         try:
-            expts, _, summary_this = ssx_index(working_directory, indexing_params)
+            # can't use fast-feedback backend as that requires a cell
+            if options.backend is Backend.FASTFEEDBACK:
+                xia2_logger.info(
+                    "Cannot use backend=fast-feedback for indexing in assess crystals mode,\nswitching to backend=dials for indexing"
+                )
+                options.backend = Backend.DIALS
+                expts, _, summary_this = ssx_index(
+                    working_directory, indexing_params, options
+                )
+                options.backend = Backend.FASTFEEDBACK
+            else:
+                expts, _, summary_this = ssx_index(
+                    working_directory, indexing_params, options
+                )
         except DialsIndexError as e:
             data["n_images_indexed"] = 0
             xia2_logger.info(e)
@@ -765,6 +770,7 @@ def determine_reference_geometry_from_images(
     spotfinding_params: SpotfindingParams,
     indexing_params: IndexingParams,
     refinement_params: RefinementParams,
+    options: AlgorithmParams,
 ) -> None:
     """Run find spots, indexing and joint refinement in the working directory."""
     xia2_logger.notice(banner("Joint-refinement of experimental geometry"))  # type: ignore
@@ -774,13 +780,12 @@ def determine_reference_geometry_from_images(
     success_per_image: list[bool] = []
     progress_reporter = ProgressReport({"images_per_batch": {}})
 
-    strong = ssx_find_spots(working_directory, spotfinding_params)
+    strong = ssx_find_spots(working_directory, spotfinding_params, options)
     if not strong:  # No strong spots, rare but could happen (e.g. blank images)
         xia2_logger.info("No spots found in selected image range.")
         raise ValueError(
             "No images successfully indexed, unable to run geometry refinement"
         )
-    strong.as_file(working_directory / "strong.refl")
     data = {
         "n_hits": np.sum(
             np.bincount(flumpy.to_numpy(strong["id"])) >= indexing_params.min_spots
@@ -794,7 +799,7 @@ def determine_reference_geometry_from_images(
     )
     progress_reporter.add_find_spots_result(data)
     try:
-        expts, refl, summary = ssx_index(working_directory, indexing_params)
+        expts, refl, summary = ssx_index(working_directory, indexing_params, options)
     except DialsIndexError as e:
         data["n_images_indexed"] = 0
         xia2_logger.info(e)
@@ -882,7 +887,7 @@ def cumulative_determine_reference_geometry(
                     "proceeding with the images collected so far."
                 )
                 break
-        strong = ssx_find_spots(working_directory, spotfinding_params)
+        strong = ssx_find_spots(working_directory, spotfinding_params, options)
         # NB ideally count is formatted the same as batch numbering e.g 01 if >9 batches
         dir_placeholder = pathlib.Path(f"refinement_batch_{count}")
         data: dict[str, Any] = {"directory": dir_placeholder}
@@ -899,7 +904,6 @@ def cumulative_determine_reference_geometry(
             progress_reporter.summarise()
             first_image += options.batch_size
             continue
-        strong.as_file(working_directory / "strong.refl")
         data["n_hits"] = np.sum(
             np.bincount(flumpy.to_numpy(strong["id"])) >= indexing_params.min_spots
         )
@@ -910,7 +914,9 @@ def cumulative_determine_reference_geometry(
         progress_reporter.add_find_spots_result(data)
 
         try:
-            expts, refl, summary_this = ssx_index(working_directory, indexing_params)
+            expts, refl, summary_this = ssx_index(
+                working_directory, indexing_params, options
+            )
         except DialsIndexError as e:
             data["n_images_indexed"] = 0
             xia2_logger.info(e)
@@ -1243,6 +1249,14 @@ def run_data_integration(
             "Unable to successfully import images, please check input filepaths"
         )
 
+    if options.backend is Backend.FASTFEEDBACK:
+        executables = get_fast_feedback_executables(imported_expts)
+        if not executables:
+            raise ValueError(
+                "Unable to run fast-feedback programs - check all conditions are met."
+            )
+        options.fast_feedback_executables = executables
+
     # If space group and unit cell not both given, then assess the crystals
     if not (indexing_params.space_group and indexing_params.unit_cell):
         assess_wd = root_working_directory / "assess_crystals"
@@ -1253,6 +1267,7 @@ def run_data_integration(
                 options.assess_images_to_use,
                 spotfinding_params,
                 indexing_params,
+                options,
             )
         else:
             cumulative_assess_crystal_parameters(
@@ -1276,6 +1291,7 @@ def run_data_integration(
                 spotfinding_params,
                 indexing_params,
                 refinement_params,
+                options,
             )
         else:
             cumulative_determine_reference_geometry(

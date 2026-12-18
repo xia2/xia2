@@ -10,6 +10,7 @@ from dials.util.image_grouping import ParsedYAML
 from dials.util.system import CPU_COUNT
 from libtbx import Auto
 
+from xia2.Modules.SSX.data_integration_definitions import AlgorithmParams, Backend
 from xia2.Modules.SSX.data_integration_programs import (
     IndexingParams,
     IntegrationParams,
@@ -17,7 +18,6 @@ from xia2.Modules.SSX.data_integration_programs import (
     SpotfindingParams,
 )
 from xia2.Modules.SSX.data_integration_standard import (
-    AlgorithmParams,
     FileInput,
     run_data_integration,
 )
@@ -61,6 +61,13 @@ starting_geometry = None
 grouping = None
   .type = str
   .help = "Path to a .yml file defining grouping structure during processing"
+backend = dials
+  .type = str
+  .expert_level=2
+  .help = "The backend programs to use for analysis. Only dials is available by default."
+          "Other supported options: backend=fast-feedback. Requires a gpu"
+          "and for the fast-feedback executables to have been sourced (see"
+          "https://github.com/DiamondLightSource/fast-feedback-service)."
 multiprocessing {
   nproc = Auto
     .type = int
@@ -327,6 +334,18 @@ def run_xia2_ssx(
                 + f"as a valid grouping yaml file, check input. Exception encountered:\n{e}"
             )
 
+    if params.backend == "dials":
+        backend = Backend.DIALS  # Default
+    elif params.backend in [
+        "fast-feedback",
+        "ffs",
+        "fastfeedback",
+        "fast-feedback-service",
+    ]:
+        backend = Backend.FASTFEEDBACK
+    else:
+        raise ValueError(f"Unrecognised backend option:{params.backend}")
+
     options = AlgorithmParams(
         assess_crystals_n_crystals=params.assess_crystals.n_crystals,
         geometry_refinement_n_crystals=params.geometry_refinement.n_crystals,
@@ -340,6 +359,7 @@ def run_xia2_ssx(
         wait_for_images_method=params.wait_for_images.method,
         wait_for_images_timeout=params.wait_for_images.timeout,
         wait_for_images_interval=params.wait_for_images.interval,
+        backend=backend,
     )
 
     if params.assess_crystals.images_to_use:
