@@ -1,0 +1,1 @@
+``xia2.ssx``: Add backend=fast-feedback, to run the gpu executables from https://github.com/DiamondLightSource/fast-feedback-service in place of dials programs for spotfinding, indexing and integration
