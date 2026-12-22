@@ -395,7 +395,7 @@ dials
       .type = choice
       .help = "Outlier rejection performed prior to background fit"
       .short_caption = "Outlier rejection method"
-    background_algorithm = simple null *glm
+    background_algorithm = *Auto simple null glm
       .type = choice
       .short_caption = "Background fit method"
     combine_partials = True

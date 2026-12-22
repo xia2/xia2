@@ -1,0 +1,1 @@
+Use the DIALS automatic choice of background algorithm in integration by default, instead of forcing ``glm``, which fails on negative pixel values from CCD detectors.
