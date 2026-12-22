@@ -174,7 +174,8 @@ def Integrate(DriverType=None):
                 self.add_command_line("sigma_m_algorithm=extended")
             if self._outlier_algorithm is not None:
                 self.add_command_line("outlier.algorithm=%s" % self._outlier_algorithm)
-            if self._background_algorithm is not None:
+            # Auto is the dials.integrate default, and it fails if given explicitly
+            if str(self._background_algorithm) not in ("None", "Auto"):
                 self.add_command_line(
                     "background.algorithm=%s" % self._background_algorithm
                 )
